@@ -1,11 +1,12 @@
 <?php
 namespace App\Http\Controllers;
 use App\Services\BusinessBackupService;
+use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
 use Illuminate\Http\Request;
 class DataToolsController extends Controller {
- public function index(){return view('settings.data-tools',['report'=>null]);}
+ public function index(){return view('settings.data-tools',['report'=>null,'duplicates'=>null]);}
  public function backup(Request $request,BusinessBackupService $svc){
   $request->validate(['confirmed'=>'accepted']);
   $biz=auth()->user()->business; $path=$svc->create($biz->id,$biz->name);
@@ -14,7 +15,7 @@ class DataToolsController extends Controller {
  public function preview(Request $request,ExpenseReplacementPreviewService $svc){
   $request->validate(['csv'=>'required|file|max:5120']);
   $report=$svc->preview(auth()->user()->business_id,file_get_contents($request->file('csv')->getRealPath()));
-  return view('settings.data-tools',['report'=>$report,'filename'=>$request->file('csv')->getClientOriginalName()]);
+  return view('settings.data-tools',['report'=>$report,'duplicates'=>null,'filename'=>$request->file('csv')->getClientOriginalName()]);
  }
  public function apply(Request $request,ExpenseReplacementApplyService $svc){
   $request->validate(['csv'=>'required|file|max:5120','confirmed'=>'accepted']);
@@ -38,5 +39,22 @@ class DataToolsController extends Controller {
    'Content-Type'=>'text/csv; charset=UTF-8',
    'Content-Disposition'=>'attachment; filename="'.$filename.'"',
   ]);
+ }
+
+ public function duplicatePreview(ExpenseDuplicateCleanupService $svc){
+  $duplicates=$svc->preview(auth()->user()->business_id);
+  return view('settings.data-tools',['report'=>null,'duplicates'=>$duplicates]);
+ }
+ public function duplicateApply(Request $request,ExpenseDuplicateCleanupService $svc){
+  $request->validate(['confirmed'=>'accepted']);
+  try{
+   $r=$svc->apply(auth()->user()->business_id,auth()->id(),$request->ip());
+  }catch(\RuntimeException $e){
+   return redirect()->route('settings.data-tools')->with('error',$e->getMessage());
+  }
+  $msg=$r['removed_count']===0
+   ? 'No exact fabric duplicates found; nothing was changed (already cleaned).'
+   : 'Exact fabric duplicate cleanup applied: removed '.$r['removed_count'].' imported CSV row(s) (৳'.number_format($r['removed_total'],2).'); MAT-linked originals kept.';
+  return redirect()->route('settings.data-tools')->with('success',$msg);
  }
 }

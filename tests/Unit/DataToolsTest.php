@@ -1,6 +1,7 @@
 <?php
 namespace Tests\Unit;
 use App\Services\BusinessBackupService;
+use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
 use App\Support\ExpenseCsvParser;
@@ -103,5 +104,43 @@ class DataToolsTest extends TestCase {
   $this->assertSame([],$rerun['remove_ids']);
   $this->assertCount(0,$rerun['import']);
   $this->assertSame(4,$rerun['skipped_count']);
+ }
+
+ public function test_exact_fabric_duplicate_cleanup_plan(): void {
+  $imp=fn($id,$date,$title,$amount,$cat='Fabric / Kapor')=>['id'=>$id,'date'=>$date,'title'=>$title,'amount'=>$amount,'category'=>$cat,'reference'=>'CSVEXP-20261221-'.$id.'-abc'];
+  $mat=fn($id,$date,$title,$amount,$ref,$cat='Fabric / Kapor')=>['id'=>$id,'date'=>$date,'title'=>$title,'amount'=>$amount,'category'=>$cat,'reference'=>$ref];
+  $rows=[
+   // The 5 approved exact duplicates (imported copy + kept MAT- original).
+   $imp(101,'2026-06-12','Fabrics',84000,'Fabrics'), $mat(1,'2026-06-12','Arabian Micro Fabrics — Hanif Fabrics',84000,'MAT-2'),
+   $imp(102,'2026-07-22','Sample kapor',1200), $mat(2,'2026-07-22','Sample Fabrics',1200,'MAT-24'),
+   $imp(103,'2026-07-26','Kapor',101085), $mat(3,'2026-07-26','Jubba Fabrics — Hanif fabrics',101085,'MAT-26'),
+   $imp(104,'2026-09-08','Jubba Fabrics #MAT-47',15800), $mat(4,'2026-09-08','Jubba Fabrics',15800,'MAT-47'),
+   $imp(105,'2026-09-08','Panjabi Fabrics #MAT-48',69280), $mat(5,'2026-09-08','Panjabi Fabrics',69280,'MAT-48'),
+   // Similar but NOT exact: must never match.
+   $imp(106,'2026-07-02','Fabric',45465,'Fabrics'), $mat(6,'2026-07-02','JUBBA FABRICS — Hanif Fabrics',45500,'MAT-20'),
+   $imp(107,'2026-06-22','Kapor sample',350), $mat(7,'2026-06-22','Sample Fabrics+Sota',1190,'MAT-7'),
+   // Exact date+amount outside fabric scope: not approved, must not match.
+   $imp(108,'2026-08-15','Pocketing 550/-',550), $mat(8,'2026-08-15','Thread',550,'MAT-36','Accessory (Zipper, Button...)'),
+   $imp(109,'2026-06-27','Button',3500,'Accessory (Zipper, Button...)'), $mat(9,'2026-06-27','button',3500,'MAT-9','Accessory (Zipper, Button...)'),
+   // Imported fabric row with no MAT- twin stays.
+   $imp(110,'2026-11-02','dubi fabrics',45800),
+  ];
+  $plan=ExpenseDuplicateCleanupService::plan($rows);
+  $this->assertSame(5,$plan['count']);
+  $this->assertSame(271365.0,$plan['total']);
+  $this->assertSame([101,102,103,104,105],array_column(array_column($plan['pairs'],'imported'),'id'));
+  $this->assertSame(['MAT-2','MAT-24','MAT-26','MAT-47','MAT-48'],array_column(array_column($plan['pairs'],'kept'),'reference'));
+  // Idempotent: after soft-deleting the imported copies, preview finds none.
+  $remaining=array_values(array_filter($rows,fn($r)=>!in_array($r['id'],[101,102,103,104,105],true)));
+  $rerun=ExpenseDuplicateCleanupService::plan($remaining);
+  $this->assertSame(0,$rerun['count']); $this->assertSame(0.0,$rerun['total']);
+  // Duplicate-aware: two imported copies, one MAT- row -> only one pair.
+  $dup=ExpenseDuplicateCleanupService::plan([
+   $imp(201,'2026-07-22','Sample kapor',1200),
+   $imp(202,'2026-07-22','Sample kapor',1200),
+   $mat(10,'2026-07-22','Sample Fabrics',1200,'MAT-24'),
+  ]);
+  $this->assertSame(1,$dup['count']);
+  $this->assertSame(201,$dup['pairs'][0]['imported']['id']);
  }
 }

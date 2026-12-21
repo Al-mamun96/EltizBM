@@ -349,6 +349,8 @@ Route::middleware(['auth', 'business'])->group(function () {
             Route::post('/data-tools/expense-preview', [\App\Http\Controllers\DataToolsController::class, 'preview'])->name('data-tools.preview');
             Route::post('/data-tools/expense-preview/not-in-csv', [\App\Http\Controllers\DataToolsController::class, 'notInCsv'])->name('data-tools.not-in-csv');
             Route::post('/data-tools/expense-apply', [\App\Http\Controllers\DataToolsController::class, 'apply'])->name('data-tools.apply');
+            Route::post('/data-tools/expense-duplicates/preview', [\App\Http\Controllers\DataToolsController::class, 'duplicatePreview'])->name('data-tools.duplicates.preview');
+            Route::post('/data-tools/expense-duplicates/apply', [\App\Http\Controllers\DataToolsController::class, 'duplicateApply'])->name('data-tools.duplicates.apply');
             Route::post('/automation', [\App\Http\Controllers\AutomationSettingsController::class, 'update'])->name('automation.update');
             Route::post('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'rotate'])->name('automation.token');
             Route::delete('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'revoke'])->name('automation.revoke');
