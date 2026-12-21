@@ -40,8 +40,10 @@ Schedule::command('cache:prune-stale-tags')->daily();
 
 // Process queued jobs without a persistent worker daemon. On shared hosting (Hostinger)
 // there is no supervisor to keep `queue:work` running, so the scheduler drains the
-// queue once a minute. Covers the POS->WooCommerce stock push (dispatched on 'low').
-Schedule::command('queue:work --queue=default,low --stop-when-empty --max-time=55 --tries=3')
+// queue once a minute. Covers the ERP->n8n Facebook event push (dispatched on
+// 'automation', drained first so customer replies stay near-real-time) and the
+// POS->WooCommerce stock push (dispatched on 'low').
+Schedule::command('queue:work --queue=automation,default,low --stop-when-empty --max-time=55 --tries=3')
     ->everyMinute()
     ->withoutOverlapping()
     ->name('process-queue');
