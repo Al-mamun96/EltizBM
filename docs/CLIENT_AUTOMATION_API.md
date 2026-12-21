@@ -58,9 +58,14 @@ per business. Rate limit: 60 requests/minute/business, not shared across all cli
 | --- | --- | --- |
 | GET | /health | Any enabled valid token |
 | GET | /products?search=Fabric&limit=10 | catalog:read |
+| GET | /products?search=Black%2042&per_page=100&page=1&updated_since=2026-12-01T00:00:00+06:00 | catalog:read |
 | GET | /products/{id} | catalog:read |
 | GET | /stock?product_id=123 | catalog:read |
 | GET | /stock?variant_id=456 | catalog:read |
+| GET | /stock?sku=PP-BLK-42 | catalog:read |
+| GET | /stock?product_id=123&size=42&colour=Black | catalog:read |
+| POST | /facebook-events/claim `{limit:10}` | automation:write |
+| POST | /facebook-events/{id}/order | orders:write + Idempotency-Key |
 | GET | /orders/{orderNumber} | orders:read |
 | POST | /orders | orders:write |
 | GET | /reports/summary | reports:read |
@@ -89,8 +94,56 @@ All authenticated API responses use `Cache-Control: no-store, private`.
 
 Resolve real product/variant IDs from this business's catalog. Prices come from ERP; client-provided
 prices are ignored. Orders use EltizBM's existing StockService for auditable/reversible stock movement.
-The current ERP uses one product-level stock location; variant stock responses report that authoritative
-product stock too. Integer quantities only: fractional yards need a separate ERP quantity migration.
+Integer quantities only: fractional yards need a separate ERP quantity migration.
+
+### Variant-level stock (opt-in per product)
+
+Stock is product-level by default. An owner can opt a product into variant-level
+stock (`products.track_variant_stock`, product edit page checkbox; quantities are
+set per variant on the product page). Only then is each `product_variants.stock`
+authoritative: `products.stock` is maintained as the sum of variants, bot
+catalog/stock payloads report per-variant `stock`, `in_stock` and `stock_status`
+(`in_stock` / `low_stock` / `out_of_stock` / `not_tracked`, threshold =
+`low_stock_alert`), and every order line for that product must supply
+`variant_id` (bot API returns `422 variant_required`; manual/POS orders are
+rejected the same way). Deduct/restore/cancel move the named variant and
+re-sync the product sum, with `stock_adjustments.variant_id` audit rows.
+Product-level adjustments/receipts for such products are rejected with a
+message to adjust the variant instead. Known scope limits: partial returns are
+recorded per product (returned size/colour is not captured), so they restore at
+product level — recount variants after a partial return on a variant-tracked
+product. Restoring a pre-opt-in order line without a variant also restores at
+product level so cancelling never blocks. Nothing is auto-enabled by the
+migration (`2026_12_21_000001_...`, additive, default false); enabling a
+product whose variant quantities were never entered will report those variants
+as out of stock, so enter variant quantities first, then tick the box.
+WooCommerce sync and purchase-order receiving are not variant-aware yet:
+receiving into a variant-tracked product is rejected until it names a variant,
+and a Woo import that writes variant stock does not re-sync the product sum
+(re-save the product or set a variant quantity to re-sync).
+
+Catalog search also matches variant name/SKU/attributes. `per_page` (max 100,
+`limit` still accepted) + `page` paginate with a `meta` block; `updated_since`
+(ISO-8601) filters by product `updated_at` for incremental sync. Payloads add
+`stock_status`, `track_variant_stock` and `updated_at`; existing fields are
+unchanged and cost/internal fields are never exposed.
+
+### Facebook event claim, history and orders
+
+`POST /facebook-events/claim` accepts `{limit: 1..10}` (default 1). The
+response keeps the original `event` + `lease_token` fields for the first event
+and adds an `events` array for batch consumers. Each claimed event includes
+`product_context` (with variants and stock status when a rule maps the
+Ad/Post) and `conversation_history`: up to 10 recent turns with the same
+sender on the same Page/business (customer text + replies actually sent;
+no sender ids, no drafts, no other customers).
+
+`POST /facebook-events/{id}/order` creates an ERP order from an event after
+human approval. It requires `orders:write`, an `Idempotency-Key`, and
+`human_approved: true` (plus optional `approved_by`); the body otherwise
+matches `POST /orders`. One event produces at most one order (`409` after
+that); the order id is linked on the event. AI-drafted text alone must never
+call this — put a human approval step in the workflow first.
 Paid amount must not exceed total. The API does not verify that a payment actually happened: n8n must
 only send a verified/approved payment amount. It creates a pending order, not an automatic delivery.
 
@@ -116,7 +169,7 @@ ordinary expenses to bypass their ledgers. Approval and ambiguity handling belon
 
 ## Verification
 
-`php vendor/phpunit/phpunit/phpunit tests/Feature/BusinessAutomationTest.php`
+`php vendor/phpunit/phpunit/phpunit tests/Feature/BusinessAutomationTest.php tests/Feature/FacebookAgentGapFixesTest.php`
 
 Tests use an isolated in-memory SQLite database, not local or production business data.
 MariaDB restore/rehearsal and live provider/n8n end-to-end tests remain required before deployment.

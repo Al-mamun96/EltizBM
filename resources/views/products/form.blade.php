@@ -150,6 +150,16 @@
                                class="w-4 h-4 text-primary-600 border-gray-300 rounded">
                         <label for="track_stock" class="text-xs text-gray-600 dark:text-slate-300">Track stock quantity</label>
                     </div>
+                    <div class="mt-2 flex items-start gap-2">
+                        <input type="hidden" name="track_variant_stock" value="0">
+                        <input type="checkbox" name="track_variant_stock" id="track_variant_stock" value="1"
+                               {{ old('track_variant_stock', $product->track_variant_stock ?? false) ? 'checked' : '' }}
+                               class="w-4 h-4 mt-0.5 text-primary-600 border-gray-300 rounded">
+                        <label for="track_variant_stock" class="text-xs text-gray-600 dark:text-slate-300">
+                            Track stock per variant (size/colour)
+                            <span class="block text-gray-400 dark:text-slate-500">Opt-in. When on, each variant's stock is authoritative and total stock is the sum of variants. Set variant quantities on the product page after saving. Orders must select a variant.</span>
+                        </label>
+                    </div>
                 </div>
 
                 {{-- Product Images --}}

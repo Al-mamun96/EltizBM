@@ -112,6 +112,7 @@ class ProductController extends Controller
             'images'          => $images,
             'is_active'       => $request->boolean('is_active', true),
             'track_stock'     => $request->boolean('track_stock', true),
+            'track_variant_stock' => $request->boolean('track_variant_stock', false),
         ]);
 
         return redirect()->route('products.index')
@@ -207,7 +208,16 @@ class ProductController extends Controller
             'images'          => $images,
             'is_active'       => $request->boolean('is_active', true),
             'track_stock'     => $request->boolean('track_stock', true),
+            // Quick-edit does not send this field; preserve the current opt-in.
+            'track_variant_stock' => $request->has('track_variant_stock')
+                ? $request->boolean('track_variant_stock')
+                : (bool) $product->track_variant_stock,
         ]);
+
+        if ($product->fresh()->usesVariantStock()) {
+            // products.stock is a maintained cache of the variant sum.
+            app(\App\Services\StockService::class)->syncProductStockFromVariants($product->fresh());
+        }
 
         // AJAX (inline slide-over) save: return JSON so the page never navigates.
         if ($request->wantsJson() || $request->ajax()) {
@@ -221,6 +231,21 @@ class ProductController extends Controller
         // instead of jumping back to page 1.
         return redirect()->back()
             ->with('success', "Product '{$product->name}' updated successfully!");
+    }
+
+    /**
+     * Set one variant's stock (owner stock entry for variant-tracked
+     * products). Audited; products.stock re-syncs to the variant sum.
+     */
+    public function updateVariantStock(\Illuminate\Http\Request $request, Product $product, int $variant)
+    {
+        $this->authorizeProduct($product);
+        $data = $request->validate(['stock' => 'required|integer|min:0|max:1000000']);
+        app(\App\Services\StockService::class)->setVariantStock(
+            auth()->user()->business_id, $product->id, $variant, (int) $data['stock']
+        );
+
+        return redirect()->back()->with('success', 'Variant stock updated.');
     }
 
     public function destroy(Product $product)
