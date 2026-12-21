@@ -36,6 +36,24 @@ test('misspelled Banglish product name fuzzy-matches and verifies',()=>{
   const p=prepare('Al basser jubba koto',catalog);
   assert.equal(JSON.parse(p.request.messages[1].content).candidates[0].name,'Al-Baseet Jubba');
 });
+test('colour siblings group into one verified family with options summary',()=>{
+  const catalog=[
+    {id:1,name:'Al Baseet Arabian Jubba White',sku:'ABW-1',current_price:2450,in_stock:true,stock_status:'in_stock',variants:[{id:11,name:'White 42',sku:'ABW-42',attributes:{colour:'White',size:'42'},price:2450,in_stock:true,stock_status:'in_stock'}]},
+    {id:2,name:'Al Baseet Arabian Jubba Black',sku:'ABB-1',current_price:2450,in_stock:true,stock_status:'in_stock',variants:[{id:12,name:'Black 44',sku:'ABB-44',attributes:{colour:'Black',size:'44'},price:2450,in_stock:true,stock_status:'in_stock'}]},
+    {id:3,name:'Al Baseet Arabian Jubba Ash',sku:'ABA-1',current_price:2450,in_stock:true,stock_status:'in_stock',variants:[]},
+    {id:4,name:'Rayyan Classic Panjabi',sku:'RCP-1',current_price:1850,in_stock:true,stock_status:'in_stock',variants:[]},
+  ];
+  const p=prepare('Al basser jubba koto',catalog);
+  assert.equal(p.product_verified,true);
+  const user=JSON.parse(p.request.messages[1].content);
+  assert.equal(user.candidates[0].name,'Al Baseet Arabian Jubba');
+  assert.equal(user.candidates[0].price,2450);
+  assert.deepEqual([...user.candidates[0].colours].sort(),['ash','black','white']);
+  assert.ok(user.candidates[0].sizes.includes('42'));
+  assert.equal(user.candidates[0].options.length,3);
+  assert.match(p.request.messages[0].content,/2-3 lines/);
+  assert.match(p.request.messages[0].content,/asking which colour\/size/);
+});
 test('generic or ambiguous fuzzy matches stay unverified',()=>{
   const catalog=[
     {id:1,name:'Al-Baseet Jubba',sku:'ABJ-1',current_price:2450,in_stock:true,variants:[]},
