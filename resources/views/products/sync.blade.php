@@ -153,6 +153,64 @@
             </div>
         @endif
     </div>
+
+    <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 p-5 mt-5">
+        <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-1">Family price update</h3>
+        <p class="text-xs text-gray-500 dark:text-slate-400 mb-3">
+            Al Baseet <span class="font-mono">৳1600</span> &middot; Rayaan Classic <span class="font-mono">৳1800</span>
+            &middot; Al Arab Elite <span class="font-mono">৳2000</span> (parents + all variations).
+            Mixed and Al Arab Elite Deep are excluded. Apply sets the ERP selling price
+            (sale price cleared); Push sends only these prices to WooCommerce.
+            Preview first &mdash; nothing changes until Apply.
+        </p>
+        <div class="flex gap-3">
+            <form method="POST" action="{{ route('products.family-price.preview') }}">
+                @csrf
+                <button type="submit" class="px-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm font-medium text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700">Preview Prices</button>
+            </form>
+            <form method="POST" action="{{ route('products.family-price.apply') }}" class="flex items-center gap-3">
+                @csrf
+                <label for="family-price-confirm" class="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
+                    <input type="checkbox" id="family-price-confirm" name="confirmed" value="1" required
+                           class="rounded border-gray-300 dark:border-slate-600 text-primary-600"
+                           onchange="document.getElementById('family-price-apply').disabled = !this.checked">
+                    <span>Confirm: set ERP prices 1600/1800/2000, clear sale price (nothing deleted)</span>
+                </label>
+                <button type="submit" id="family-price-apply" disabled
+                        class="px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium">Apply Prices</button>
+            </form>
+        </div>
+
+        <form method="POST" action="{{ route('products.family-price.push-woo') }}" class="flex items-center gap-3 mt-3">
+            @csrf
+            <label for="family-price-push-confirm" class="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" id="family-price-push-confirm" name="confirmed" value="1" required
+                       class="rounded border-gray-300 dark:border-slate-600 text-primary-600"
+                       onchange="document.getElementById('family-price-push').disabled = !this.checked">
+                <span>Confirm: push only Al Baseet/Rayaan/Al Arab Elite prices to WooCommerce (batch, price only)</span>
+            </label>
+            <button type="submit" id="family-price-push" disabled
+                    class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium">Push Family Prices to Woo</button>
+        </form>
+
+        @if(session('family_price_plan'))
+            @php($fplan = session('family_price_plan'))
+            <div class="mt-4 text-xs text-gray-600 dark:text-slate-300 space-y-3">
+                @foreach($fplan['families'] as $fam)
+                    <p><span class="font-semibold">{{ $fam['label'] }} → ৳{{ $fam['target'] }}:</span>
+                       {{ $fam['matched'] }} matched ({{ $fam['parents'] }} parent),
+                       {{ $fam['to_update'] }} to update, {{ $fam['already_correct'] }} already correct,
+                       current {{ $fam['current_min'] === null ? 'n/a' : '৳'.$fam['current_min'].'–৳'.$fam['current_max'] }}</p>
+                @endforeach
+                @if($fplan['excluded'])
+                    <div>
+                        <p class="font-semibold text-amber-600">Excluded (Mixed/Deep, untouched):</p>
+                        <p>{{ collect($fplan['excluded'])->map(fn($e) => $e['name'])->implode(' | ') }}</p>
+                    </div>
+                @endif
+            </div>
+        @endif
+    </div>
 </div>
 
 @endsection

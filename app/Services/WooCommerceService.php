@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Support\JubbaSkuAssignment;
+use App\Support\FamilyPriceUpdate;
 
 class WooCommerceService
 {
@@ -464,6 +465,83 @@ class WooCommerceService
             'skipped' => $skipped,
             'errors'  => $errors,
         ];
+    }
+
+    /**
+     * Targeted price-only push for Al Baseet (1600) + Rayaan Classic (1800)
+     * + Al Arab Elite (2000). Only rows already applied locally
+     * (price = target, sale_price cleared) are sent, as regular_price with
+     * sale_price '' so Woo selling price equals the target. Variations go
+     * through the parent variations batch endpoint; parents/simple products
+     * through products/batch. Stock/status/SKU untouched.
+     */
+    public function pushFamilyPricesToWoo(int $businessId): array
+    {
+        $plan = FamilyPriceUpdate::preview($businessId);
+
+        $rows = [];
+        $skipped = 0;
+        foreach ($plan['matched'] as $row) {
+            if (!$row['already_correct'] || !$row['woo_product_id']) { $skipped++; continue; }
+            $rows[] = $row;
+        }
+
+        $parentWooByVariation = ProductVariant::whereIn('woo_variant_id', collect($rows)->pluck('woo_product_id'))
+            ->with('product:id,woo_product_id,business_id')->get()
+            ->filter(fn ($v) => $v->product && $v->product->business_id === $businessId)
+            ->mapWithKeys(fn ($v) => [(int) $v->woo_variant_id => (int) $v->product->woo_product_id]);
+
+        $productItems = [];
+        $variationItemsByParent = [];
+        $localIdByWooId = [];
+        $errors = [];
+        foreach ($rows as $row) {
+            $wooId = (int) $row['woo_product_id'];
+            $payload = [
+                'id' => $wooId,
+                'regular_price' => (string) $row['target'],
+                'sale_price' => '',
+            ];
+            $parentWooId = $parentWooByVariation[$wooId] ?? null;
+            if ($parentWooId && $parentWooId !== $wooId) {
+                $variationItemsByParent[$parentWooId][] = $payload;
+            } elseif (($row['type'] ?? 'simple') === 'variable' || !$parentWooId) {
+                // Parent variable or standalone simple product. A variation
+                // product whose parent is unknown would fail here and be
+                // reported, never silently sent to the wrong endpoint.
+                if (($row['type'] ?? 'simple') !== 'variable' && str_contains($row['name'], ' - ')) {
+                    $skipped++;
+                    $errors[] = "{$row['name']}: parent Woo product not found, skipped";
+                    continue;
+                }
+                $productItems[] = $payload;
+            }
+            $localIdByWooId[$wooId] = $row['id'];
+        }
+
+        $updated = 0;
+        $okIds = [];
+        if ($productItems) {
+            [$ok, $batchErrors] = $this->batchUpdate($this->baseUrl . 'products/batch', $productItems);
+            $okIds = array_merge($okIds, $ok);
+            $errors = array_merge($errors, $batchErrors);
+        }
+        foreach ($variationItemsByParent as $parentWooId => $items) {
+            [$ok, $batchErrors] = $this->batchUpdate(
+                $this->baseUrl . "products/{$parentWooId}/variations/batch", $items);
+            $okIds = array_merge($okIds, $ok);
+            $errors = array_merge($errors, $batchErrors);
+        }
+        $updated = count($okIds);
+        if ($okIds) {
+            Product::where('business_id', $businessId)
+                ->whereIn('id', collect($okIds)->map(fn ($id) => $localIdByWooId[$id] ?? null)->filter())
+                ->update(['woo_synced_at' => now()]);
+            $this->settings->update(['last_synced_at' => now()]);
+        }
+
+        return ['updated' => $updated, 'failed' => count($errors),
+                'skipped' => $skipped, 'errors' => $errors];
     }
 
     public function pushStockToWoo(int $businessId): array

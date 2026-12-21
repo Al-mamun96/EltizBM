@@ -136,6 +136,9 @@ Route::middleware(['auth', 'business'])->group(function () {
         Route::post('/jubba-sku/preview', [ProductController::class, 'jubbaSkuPreview'])->name('jubba-sku.preview');
         Route::post('/jubba-sku/apply',   [ProductController::class, 'jubbaSkuApply'])->name('jubba-sku.apply');
         Route::post('/jubba-sku/push-woo', [ProductController::class, 'jubbaSkuPushWoo'])->name('jubba-sku.push-woo');
+        Route::post('/family-price/preview', [ProductController::class, 'familyPricePreview'])->name('family-price.preview');
+        Route::post('/family-price/apply',   [ProductController::class, 'familyPriceApply'])->name('family-price.apply');
+        Route::post('/family-price/push-woo', [ProductController::class, 'familyPricePushWoo'])->name('family-price.push-woo');
         Route::get('/{product}',     [ProductController::class, 'show'])->name('show');
         Route::get('/{product}/edit',[ProductController::class, 'edit'])->name('edit');
         Route::get('/{product}/quick-edit',[ProductController::class, 'quickEdit'])->name('quick-edit');

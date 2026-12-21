@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use App\Support\ProductFamily;
 use App\Support\ProductSearch;
 use App\Support\JubbaSkuAssignment;
+use App\Support\FamilyPriceUpdate;
 use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
@@ -491,6 +492,70 @@ class ProductController extends Controller
         $msg = "Jubba SKU push to Woo: {$r['updated']} variation SKU(s) updated, "
              . "{$r['failed']} failed, {$r['skipped']} skipped "
              . "(duplicate/not applied/no Woo id). Only Al Baseet + Rayaan Classic SKUs were sent.";
+        if ($r['errors']) {
+            $msg .= ' First errors: ' . implode(' | ', array_slice($r['errors'], 0, 3));
+        }
+        return redirect()->route('products.sync')
+            ->with($r['failed'] && !$r['updated'] ? 'error' : 'success', $msg);
+    }
+
+    private function familyPriceSummary(array $families): string
+    {
+        return collect($families)->map(fn ($f) =>
+            "{$f['label']} → ৳{$f['target']}: {$f['matched']} matched "
+            . "({$f['parents']} parent), {$f['to_update']} to update, "
+            . "{$f['already_correct']} already correct, current "
+            . ($f['current_min'] === null ? 'n/a' : "৳{$f['current_min']}–৳{$f['current_max']}"))
+            ->implode('; ');
+    }
+
+    /** Read-only preview: Al Baseet 1600 / Rayaan 1800 / Al Arab Elite 2000. */
+    public function familyPricePreview()
+    {
+        $plan = FamilyPriceUpdate::preview(auth()->user()->business_id);
+        $c = $plan['counts'];
+        $msg = "Family price preview (nothing changed): "
+             . $this->familyPriceSummary($plan['families'])
+             . ". Total {$c['matched']} matched, {$c['to_update']} to update, "
+             . "{$c['already_correct']} already correct, {$c['excluded']} excluded (Mixed/Deep).";
+        return redirect()->route('products.sync')->with('success', $msg)
+            ->with('family_price_plan', $plan);
+    }
+
+    /** Apply family prices in ERP: price = target, sale_price cleared. */
+    public function familyPriceApply(Request $request)
+    {
+        if (! $request->boolean('confirmed')) {
+            return redirect()->route('products.sync')
+                ->with('error', 'Tick the confirmation checkbox before applying family prices. Nothing was changed.');
+        }
+        $r = FamilyPriceUpdate::apply(auth()->user()->business_id);
+        $msg = "Family prices applied in ERP: {$r['updated']} product(s) updated "
+             . "({$r['variant_rows_updated']} variant row(s) incl. copies), "
+             . "{$r['excluded']} excluded (Mixed/Deep). "
+             . "Use Push Family Prices below to send only these prices to WooCommerce.";
+        return redirect()->route('products.sync')->with('success', $msg);
+    }
+
+    /** Push only the three family prices to Woo (batch, price fields only). */
+    public function familyPricePushWoo(Request $request)
+    {
+        if (! $request->boolean('confirmed')) {
+            return redirect()->route('products.sync')
+                ->with('error', 'Tick the confirmation checkbox before pushing family prices to WooCommerce. Nothing was changed.');
+        }
+        $bizId = auth()->user()->business_id;
+        $wooSettings = \App\Models\WoocommerceSetting::where('business_id', $bizId)
+            ->where('is_active', true)->first();
+        if (!$wooSettings) {
+            return redirect()->route('products.sync')
+                ->with('error', 'WooCommerce not configured. Go to Integrations → WooCommerce to set it up.');
+        }
+        $r = (new \App\Services\WooCommerceService($wooSettings))->pushFamilyPricesToWoo($bizId);
+        $msg = "Family price push to Woo: {$r['updated']} updated, "
+             . "{$r['failed']} failed, {$r['skipped']} skipped "
+             . "(not applied locally/no Woo id/no parent). "
+             . "Only Al Baseet 1600, Rayaan Classic 1800, Al Arab Elite 2000 prices were sent.";
         if ($r['errors']) {
             $msg .= ' First errors: ' . implode(' | ', array_slice($r['errors'], 0, 3));
         }
