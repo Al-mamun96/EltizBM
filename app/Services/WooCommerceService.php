@@ -45,6 +45,37 @@ class WooCommerceService
         )->timeout(30)->acceptJson();
     }
 
+    /**
+     * Map Woo price fields to ERP fields. Woo `price` is the effective
+     * price (sale when on sale, else regular); `regular_price`/`sale_price`
+     * may be empty strings. ERP `price` = regular, `sale_price` = sale
+     * (null when not on sale), so current_price = sale ?? regular.
+     */
+    public static function wooPriceFields(array $wp): array
+    {
+        $regular = isset($wp['regular_price']) && $wp['regular_price'] !== '' && $wp['regular_price'] !== null
+            ? floatval($wp['regular_price']) : null;
+        $sale = isset($wp['sale_price']) && $wp['sale_price'] !== '' && $wp['sale_price'] !== null
+            ? floatval($wp['sale_price']) : null;
+        $effective = isset($wp['price']) && $wp['price'] !== '' && $wp['price'] !== null
+            ? floatval($wp['price']) : null;
+        if ($sale !== null && $sale <= 0) $sale = null;
+        // Regular unknown (only effective/sale given): fall back to effective
+        // so ERP price is never blank/0 when Woo has a price.
+        $price = $regular ?? $effective ?? $sale ?? 0.0;
+        // A "sale" not below regular is not a sale; drop it to avoid
+        // current_price differing from Woo effective price.
+        if ($sale !== null && $regular !== null && $sale >= $regular) $sale = null;
+        return ['price' => $price, 'sale_price' => $sale];
+    }
+
+    /** Effective (customer-facing) price: sale if set, else regular. */
+    public static function effectivePrice(array $wp): float
+    {
+        $f = self::wooPriceFields($wp);
+        return $f['sale_price'] ?? $f['price'];
+    }
+
     // =============================================
     // TEST CONNECTION
     // =============================================
@@ -90,7 +121,7 @@ class WooCommerceService
                 $response = $this->client()->get($this->baseUrl . 'products', [
                     'per_page' => 50,
                     'page'     => $page,
-                    'status'   => 'publish',
+                    'status'   => 'any',
                 ]);
 
                 if (!$response->successful()) {
@@ -115,8 +146,8 @@ class WooCommerceService
                             'name'           => $wp['name'],
                             'slug'           => $wp['slug'] . '-' . $businessId,
                             'description'    => strip_tags($wp['short_description'] ?? $wp['description'] ?? ''),
-                            'price'          => floatval($wp['regular_price'] ?: $wp['price'] ?: 0),
-                            'sale_price'     => $wp['sale_price'] ? floatval($wp['sale_price']) : null,
+                            'price'          => self::wooPriceFields($wp)['price'],
+                            'sale_price'     => self::wooPriceFields($wp)['sale_price'],
                             'stock'          => $wp['stock_quantity'] ?? 0,
                             'track_stock'    => $wp['manage_stock'] ?? true,
                             'is_active'      => $wp['status'] === 'publish',
@@ -125,6 +156,12 @@ class WooCommerceService
                             'woo_synced_at'  => now(),
                         ];
 
+                        if (($wp['type'] ?? '') === 'variable') {
+                            // Parent has no own Woo price; syncVariants sets
+                            // representative min regular/sale. Preserve meanwhile.
+                            $productData['price'] = $existing->price ?? $productData['price'];
+                            $productData['sale_price'] = $existing->sale_price ?? null;
+                        }
                         if ($existing) {
                             // Don't overwrite SKU if user has set a custom one
                             // (only auto-generated WOO-xxx SKUs get refreshed)
@@ -198,6 +235,7 @@ class WooCommerceService
     try {
         $response = $this->client()->get($this->baseUrl . "products/{$wooProductId}/variations", [
             'per_page' => 100,
+            'status'   => 'any',
         ]);
 
         if (!$response->successful()) return;
@@ -218,8 +256,9 @@ class WooCommerceService
 
             $variantName = $parent->name . ' - ' . collect($variant['attributes'])->pluck('option')->implode(' / ');
 
-            $vRegular = floatval($variant['regular_price'] ?: $variant['price'] ?: 0);
-            $vSale    = $variant['sale_price'] ? floatval($variant['sale_price']) : null;
+            $vFields  = self::wooPriceFields($variant);
+            $vRegular = $vFields['price'];
+            $vSale    = $vFields['sale_price'];
 
             if ($vRegular > 0)            $minRegular = $minRegular === null ? $vRegular : min($minRegular, $vRegular);
             if ($vSale !== null && $vSale > 0) $minSale = $minSale === null ? $vSale : min($minSale, $vSale);
@@ -271,6 +310,7 @@ class WooCommerceService
 
         // Reflect representative pricing on the parent so its Regular/Sale Price fields
         // are not blank for variable products.
+        if ($minSale !== null && $minRegular !== null && $minSale >= $minRegular) $minSale = null;
         $parent->update(array_filter([
             'price'      => $minRegular,
             'sale_price' => $minSale,
@@ -361,7 +401,7 @@ class WooCommerceService
             foreach ($items as $wp) {
                 $woo[(int) $wp['id']] = $wp;
                 if (($wp['type'] ?? '') === 'variable') {
-                    $vr = $this->client()->get($this->baseUrl . "products/{$wp['id']}/variations", ['per_page' => 100]);
+                    $vr = $this->client()->get($this->baseUrl . "products/{$wp['id']}/variations", ['per_page' => 100, 'status' => 'any']);
                     foreach (($vr->successful() ? $vr->json() : []) ?: [] as $v) $woo[(int) $v['id']] = $v;
                 }
             }
@@ -375,8 +415,12 @@ class WooCommerceService
             $lp = $local->get($id);
             if (!$lp) continue;
             $matched++;
-            $wooPrice = floatval($wp['regular_price'] ?: $wp['price'] ?: 0);
-            if ($wooPrice > 0 && abs($wooPrice - (float) $lp->price) > 0.01) $priceDiffs++;
+            // Variable parents carry no own price in Woo (range only);
+            // their variations are compared individually.
+            if (($wp['type'] ?? '') !== 'variable') {
+                $wooPrice = self::effectivePrice($wp);
+                if ($wooPrice > 0 && abs($wooPrice - (float) $lp->current_price) > 0.01) $priceDiffs++;
+            }
             if (isset($wp['stock_quantity']) && $wp['stock_quantity'] !== null
                 && (int) $wp['stock_quantity'] !== (int) $lp->stock) $stockDiffs++;
         }
@@ -618,7 +662,8 @@ class WooCommerceService
         if ($product) {
             $product->update([
                 'stock'         => $payload['stock_quantity'] ?? $product->stock,
-                'price'         => floatval($payload['regular_price'] ?: $payload['price'] ?: $product->price),
+                'price'         => self::wooPriceFields($payload)['price'] ?: $product->price,
+                'sale_price'    => self::wooPriceFields($payload)['sale_price'],
                 'is_active'     => $payload['status'] === 'publish',
                 'woo_synced_at' => now(),
             ]);
