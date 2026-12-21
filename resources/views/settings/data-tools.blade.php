@@ -36,7 +36,31 @@
     <button id="duplicate-apply-btn" formaction="{{ route('settings.data-tools.duplicates.apply') }}" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Remove similar duplicates</button>
    </form>
   </div>
+
+  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 md:col-span-2">
+   <h3 class="font-semibold mb-2">Similar expense duplicates by month (read-only)</h3>
+   <p class="text-sm text-gray-500 mb-4">June–December 2026: imported CSV rows beside protected/linked originals kept during replacement. <strong>Exact</strong> = same date and exact amount. <strong>Near</strong> = same date with amount difference up to ৳100, or similar normalized title with a close amount. Grouped by month with a downloadable CSV. This report never deletes or changes anything.</p>
+   <form method="POST" action="{{ route('settings.data-tools.similar.preview') }}">@csrf
+    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview similar duplicates by month</button>
+    <button formaction="{{ route('settings.data-tools.similar.download') }}" class="px-4 py-2 bg-white border border-primary-600 text-primary-700 rounded-lg text-sm">Download similar duplicates CSV</button>
+   </form>
+  </div>
  </div>
+ @if($similar ?? null)
+ <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-4">
+  <h3 class="font-semibold">Similar expense duplicates — {{ $similar['count'] }} pair(s) / ৳{{ number_format($similar['total'],2) }} (exact {{ $similar['exact_count'] }} / ৳{{ number_format($similar['exact_total'],2) }}, near {{ $similar['near_count'] }} / ৳{{ number_format($similar['near_total'],2) }})</h3>
+  <p class="text-sm text-gray-500">Read-only list for review. Imported amount is used for totals. Nothing was deleted or changed.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Month</th><th>Exact pairs</th><th>Exact total</th><th>Near pairs</th><th>Near total</th><th>All pairs</th><th>All total</th></tr></thead><tbody>
+   @foreach($similar['by_month'] as $m)<tr class="border-b"><td class="py-2">{{ $m['month_name'] }}</td><td>{{ $m['exact_count'] }}</td><td>৳{{ number_format($m['exact_total'],2) }}</td><td>{{ $m['near_count'] }}</td><td>৳{{ number_format($m['near_total'],2) }}</td><td>{{ $m['count'] }}</td><td>৳{{ number_format($m['total'],2) }}</td></tr>@endforeach
+  </tbody></table></div>
+  @if($similar['count']===0)<p class="text-sm text-gray-500">No similar expense duplicates found.</p>
+  @else
+  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Month</th><th>Type</th><th>Date</th><th>Imported CSV row</th><th>Imported category / amount</th><th>Protected/linked original</th><th>Original category / amount</th><th>Reason</th></tr></thead><tbody>
+   @foreach($similar['pairs'] as $pair)<tr class="border-b align-top"><td class="py-2">{{ $pair['month'] }}</td><td>{{ $pair['match_type'] }}</td><td>{{ $pair['imported']['date'] }}</td><td>{{ $pair['imported']['title'] }} <span class="text-gray-400">({{ $pair['imported']['reference'] }})</span></td><td>{{ $pair['imported']['category'] }} / ৳{{ number_format($pair['imported']['amount'],2) }}</td><td>{{ $pair['original']['title'] }} <span class="text-gray-400">({{ $pair['original']['reference'] }})</span></td><td>{{ $pair['original']['category'] }} / ৳{{ number_format($pair['original']['amount'],2) }}</td><td>{{ $pair['reason'] }}</td></tr>@endforeach
+  </tbody></table></div>
+  @endif
+ </div>
+ @endif
  @if($duplicates)
  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-3">
   <h3 class="font-semibold">Similar fabric duplicates — {{ $duplicates['count'] }} row(s) / ৳{{ number_format($duplicates['total'],2) }}</h3>

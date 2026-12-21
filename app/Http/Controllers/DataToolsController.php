@@ -4,9 +4,10 @@ use App\Services\BusinessBackupService;
 use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
+use App\Services\SimilarExpenseDuplicateReportService;
 use Illuminate\Http\Request;
 class DataToolsController extends Controller {
- public function index(){return view('settings.data-tools',['report'=>null,'duplicates'=>null]);}
+ public function index(){return view('settings.data-tools',['report'=>null,'duplicates'=>null,'similar'=>null]);}
  public function backup(Request $request,BusinessBackupService $svc){
   $request->validate(['confirmed'=>'accepted']);
   $biz=auth()->user()->business; $path=$svc->create($biz->id,$biz->name);
@@ -15,7 +16,7 @@ class DataToolsController extends Controller {
  public function preview(Request $request,ExpenseReplacementPreviewService $svc){
   $request->validate(['csv'=>'required|file|max:5120']);
   $report=$svc->preview(auth()->user()->business_id,file_get_contents($request->file('csv')->getRealPath()));
-  return view('settings.data-tools',['report'=>$report,'duplicates'=>null,'filename'=>$request->file('csv')->getClientOriginalName()]);
+  return view('settings.data-tools',['report'=>$report,'duplicates'=>null,'similar'=>null,'filename'=>$request->file('csv')->getClientOriginalName()]);
  }
  public function apply(Request $request,ExpenseReplacementApplyService $svc){
   $request->validate(['csv'=>'required|file|max:5120','confirmed'=>'accepted']);
@@ -43,7 +44,7 @@ class DataToolsController extends Controller {
 
  public function duplicatePreview(ExpenseDuplicateCleanupService $svc){
   $duplicates=$svc->preview(auth()->user()->business_id);
-  return view('settings.data-tools',['report'=>null,'duplicates'=>$duplicates]);
+  return view('settings.data-tools',['report'=>null,'duplicates'=>$duplicates,'similar'=>null]);
  }
  public function duplicateApply(Request $request,ExpenseDuplicateCleanupService $svc){
   $request->validate(['confirmed'=>'accepted']);
@@ -56,5 +57,17 @@ class DataToolsController extends Controller {
    ? 'No approved similar fabric duplicates found; nothing was changed (already cleaned).'
    : 'Similar fabric duplicate cleanup applied: removed '.$r['removed_count'].' imported CSV row(s) (৳'.number_format($r['removed_total'],2).'); MAT-linked originals kept.';
   return redirect()->route('settings.data-tools')->with('success',$msg);
+ }
+
+ public function similarPreview(SimilarExpenseDuplicateReportService $svc){
+  $similar=$svc->report(auth()->user()->business_id);
+  return view('settings.data-tools',['report'=>null,'duplicates'=>null,'similar'=>$similar]);
+ }
+ public function similarDownload(SimilarExpenseDuplicateReportService $svc){
+  $similar=$svc->report(auth()->user()->business_id);
+  return response($svc::csv($similar),200,[
+   'Content-Type'=>'text/csv; charset=UTF-8',
+   'Content-Disposition'=>'attachment; filename="leen-similar-expense-duplicates-2026-06-to-2026-12.csv"',
+  ]);
  }
 }

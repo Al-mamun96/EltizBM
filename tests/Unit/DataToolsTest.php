@@ -4,6 +4,7 @@ use App\Services\BusinessBackupService;
 use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
+use App\Services\SimilarExpenseDuplicateReportService;
 use App\Support\ExpenseCsvParser;
 use PHPUnit\Framework\TestCase;
 class DataToolsTest extends TestCase {
@@ -165,5 +166,48 @@ class DataToolsTest extends TestCase {
   // Missing MAT- original -> that pair does not form (apply guard aborts on 1).
   $missing=array_values(array_filter($rows,fn($r)=>$r['reference']!=='MAT-7'));
   $this->assertSame(1,ExpenseDuplicateCleanupService::similarPlan($missing)['count']);
+ }
+ public function test_similar_expense_duplicate_report_by_month(): void {
+  $imp=fn($id,$date,$title,$amount,$cat)=>['id'=>$id,'date'=>$date,'title'=>$title,'amount'=>$amount,'category'=>$cat,'reference'=>'CSVEXP-20261221-'.$id.'-abc','order_id'=>null,'employee_linked'=>false];
+  $orig=fn($id,$date,$title,$amount,$cat,$ref)=>['id'=>$id,'date'=>$date,'title'=>$title,'amount'=>$amount,'category'=>$cat,'reference'=>$ref,'order_id'=>null,'employee_linked'=>false];
+  $rows=[
+   // Exact MAT duplicate in June.
+   $imp(101,'2026-06-27','Button',3500,'Accessory (Zipper, Button...)'),
+   $orig(1,'2026-06-27','button',3500,'Accessory (Zipper, Button...)','MAT-9'),
+   // Near: same date, 35 difference, similar title.
+   $imp(102,'2026-07-02','Fabric',45465,'Fabrics'),
+   $orig(2,'2026-07-02','JUBBA FABRICS — Hanif Fabrics',45500,'Fabric / Kapor','MAT-20'),
+   // Near by title similarity with close amount (350 inside 1190 bill).
+   $imp(103,'2026-06-22','Kapor sample',350,'Fabric / Kapor'),
+   $orig(3,'2026-06-22','Sample Fabrics+Sota (350+840)',1190,'Fabric / Kapor','MAT-7'),
+   // Same amount salary must NOT pair with unrelated import.
+   $imp(104,'2026-12-09','Bobin opener',100,'Accessory (Zipper, Button...)'),
+   $orig(4,'2026-12-09','Salary payment to Al Mamun',100,'Salary & Wages','EMPPAY-9'),
+   // Same amount courier must NOT pair with unrelated import.
+   $imp(105,'2026-09-14','Cutter 100',100,'Mechanichal'),
+   $orig(5,'2026-09-14','Courier charge - Order #ORD-1',100,'Uncategorized','COURIER-1'),
+   // Outside period ignored.
+   $imp(106,'2027-01-05','Button',3500,'Accessory (Zipper, Button...)'),
+   $orig(6,'2027-01-05','button',3500,'Accessory (Zipper, Button...)','MAT-99'),
+   // Formula-injection title in an exact pair.
+   $imp(107,'2026-08-10','=Pasting',6000,'Materials'),
+   $orig(7,'2026-08-10','Pasting',6000,'Accessory (Zipper, Button...)','MAT-33'),
+  ];
+  $r=SimilarExpenseDuplicateReportService::build($rows);
+  $this->assertSame(4,$r['count']);
+  $this->assertSame(2,$r['exact_count']); $this->assertSame(9500.0,$r['exact_total']);
+  $this->assertSame(2,$r['near_count']); $this->assertSame(45815.0,$r['near_total']);
+  $byMonth=array_column($r['by_month'],null,'month');
+  $this->assertSame(1,$byMonth['2026-06']['exact_count']);
+  $this->assertSame(3500.0,$byMonth['2026-06']['exact_total']);
+  $this->assertSame(1,$byMonth['2026-06']['near_count']);
+  $this->assertSame(1,$byMonth['2026-07']['near_count']);
+  $this->assertSame(45465.0,$byMonth['2026-07']['near_total']);
+  $this->assertSame(0,$byMonth['2026-12']['count']);
+  $this->assertSame(0,$byMonth['2026-09']['count']);
+  $csv=SimilarExpenseDuplicateReportService::csv($r);
+  $this->assertStringContainsString('month,match_type,date,imported_title,imported_category,imported_amount,imported_reference,original_title,original_category,original_amount,original_reference,amount_difference,reason',$csv);
+  $this->assertStringContainsString('2026-06,exact,2026-06-27,Button',$csv);
+  $this->assertStringContainsString("'=Pasting",$csv);
  }
 }
