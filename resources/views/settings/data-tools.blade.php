@@ -4,6 +4,8 @@
 <div class="max-w-6xl mx-auto space-y-5">
  <div><h2 class="text-xl font-semibold">Data Tools</h2><p class="text-sm text-gray-500">Backup download and expense replacement preview. Preview never changes data.</p></div>
  @if($errors->any())<div class="p-3 bg-red-50 text-red-700 rounded-xl text-sm">{{ $errors->first() }}</div>@endif
+ @if(session('error'))<div class="p-3 bg-red-50 text-red-700 rounded-xl text-sm">{{ session('error') }}</div>@endif
+ @if(session('success'))<div class="p-3 bg-green-50 text-green-800 rounded-xl text-sm">{{ session('success') }}</div>@endif
  <div class="grid md:grid-cols-2 gap-5">
   <div class="bg-white dark:bg-slate-800 rounded-xl border p-5">
    <h3 class="font-semibold mb-2">Business data backup</h3>
@@ -14,13 +16,14 @@
    </form>
   </div>
   <div class="bg-white dark:bg-slate-800 rounded-xl border p-5">
-   <h3 class="font-semibold mb-2">Expense replacement preview</h3>
-   <p class="text-sm text-gray-500 mb-4">Upload category-section CSV. This only analyzes what would be removed, kept or protected. Apply is disabled pending approval.</p>
+   <h3 class="font-semibold mb-2">Expense replacement</h3>
+   <p class="text-sm text-gray-500 mb-4">Upload the approved category-section CSV (01 Jun – 21 Dec 2026). Preview never changes data. Apply soft-deletes old unprotected expenses in the period and imports the CSV in one atomic transaction. Salary, advance, production wages, employee-linked, order-linked, material-linked (MAT-), courier/tailoring-linked rows and transfers are protected and kept; order, employee and production data are never touched. Re-running the same CSV imports and deletes nothing twice.</p>
    <form method="POST" action="{{ route('settings.data-tools.preview') }}" enctype="multipart/form-data">@csrf
     <input type="file" name="csv" accept=".csv,text/csv" required class="block w-full text-sm mb-3">
     <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview only</button>
     <button formaction="{{ route('settings.data-tools.not-in-csv') }}" class="px-4 py-2 bg-white border border-primary-600 text-primary-700 rounded-lg text-sm">Download not-in-CSV report</button>
-    <button type="button" disabled class="px-4 py-2 bg-gray-200 text-gray-500 rounded-lg text-sm cursor-not-allowed">Apply disabled</button>
+    <label class="flex gap-2 text-sm mt-4 mb-3"><input type="checkbox" id="expense-apply-confirm" name="confirmed" value="1" onchange="document.getElementById('expense-apply-btn').disabled=!this.checked"> Confirm: replace old unprotected expenses with this CSV (salary, advance, production wages and order data protected)</label>
+    <button id="expense-apply-btn" formaction="{{ route('settings.data-tools.apply') }}" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Apply expense replacement</button>
    </form>
   </div>
  </div>

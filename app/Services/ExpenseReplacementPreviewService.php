@@ -72,7 +72,7 @@ class ExpenseReplacementPreviewService {
      count($csv['duplicates'])?count($csv['duplicates']).' exact duplicate row(s) inside CSV.':null,
      collect($csv['rows'])->where('wage_like',true)->count()?collect($csv['rows'])->where('wage_like',true)->count().' wage/production-like CSV row(s) need manual decision; employee wage payments are protected and will not be replaced.':null,
      collect($methods)->where('mapping_needed',true)->count()?'Some CSV payment methods have no matching account; mapping needed before apply.':null,
-     'Preview only: no apply endpoint is enabled. Orders, employee/production wage payments and production data are never touched.',
+     'Preview only: no data was changed. Apply protects salary, advance, production wages, order-linked and material-linked rows; orders, employee payments and production data are never touched.',
    ])];
  }
 
