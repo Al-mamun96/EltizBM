@@ -826,7 +826,11 @@
      submits (post-submit, so the button's value is still sent), preventing
      accidental duplicate payments/tasks/orders. Opt out with data-no-lock. --}}
 <script>
+// Bubble phase (not capture): this must run AFTER the form's own onsubmit
+// handler, so a cancelled native confirm() (which calls preventDefault via
+// `return false`) does not leave the submit button permanently disabled.
 document.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
     var form = e.target;
     if (!form || form.tagName !== 'FORM' || form.hasAttribute('data-no-lock')) return;
     var btn = form.querySelector('button[type="submit"], input[type="submit"]');
@@ -837,7 +841,7 @@ document.addEventListener('submit', function (e) {
         btn.style.opacity = '0.6';
         btn.style.cursor = 'wait';
     }, 0);
-}, true);
+});
 </script>
 
 {{-- PWA Service Worker --}}

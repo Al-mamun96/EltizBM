@@ -168,10 +168,13 @@ class AccountController extends Controller
         return back()->with('success', 'Transaction updated.');
     }
 
-    public function destroyTransaction(Transaction $transaction)
+    public function destroyTransaction(Request $request, Transaction $transaction)
     {
         abort_unless(auth()->user()->isAdmin(), 403);
         abort_if($transaction->business_id !== auth()->user()->business_id, 403);
+        // Server-side guard for the inline two-step confirm in the list views
+        // (native confirm() is suppressed in some browsers, so it is not used).
+        $request->validate(['confirmed' => ['required', 'in:1,accepted']]);
         $this->logActivity('deleted', $transaction, [
             'type'   => $transaction->type,
             'title'  => $transaction->title,
@@ -182,16 +185,17 @@ class AccountController extends Controller
         // If this expense is a linked worker payment, remove that payment too so the
         // worker ledger / payroll stays in sync (otherwise the payment lingers as
         // "paid" while its expense is gone).
-        $linkedPayments = \App\Models\EmployeePayment::where('business_id', $transaction->business_id)
-            ->where('transaction_id', $transaction->id)
-            ->get();
-        $removedPayment = false;
-        foreach ($linkedPayments as $pay) {
-            $pay->delete();
-            $removedPayment = true;
-        }
+        $removedPayment = \Illuminate\Support\Facades\DB::transaction(function () use ($transaction) {
+            $linkedPayments = \App\Models\EmployeePayment::where('business_id', $transaction->business_id)
+                ->where('transaction_id', $transaction->id)
+                ->get();
+            foreach ($linkedPayments as $pay) {
+                $pay->delete();
+            }
+            $transaction->delete(); // soft delete (Transaction uses SoftDeletes)
 
-        $transaction->delete();
+            return $linkedPayments->isNotEmpty();
+        });
 
         return back()->with('success', $removedPayment
             ? 'Expense deleted — the linked worker payment was also removed.'
