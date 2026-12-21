@@ -378,10 +378,30 @@
                    class="flex-1 py-2.5 text-center text-sm font-medium bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 rounded-lg hover:bg-gray-200 dark:hover:bg-slate-600 transition-colors">
                     Adjust Stock
                 </a>
-                <form method="POST" action="{{ route('products.destroy', $product) }}" onsubmit="return confirm('Delete this product?')">
+                <a href="#delete-product" class="px-4 py-2.5 text-sm font-medium text-red-600 bg-red-50 dark:bg-red-900/20 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors">Delete / Archive</a>
+            </div>
+
+            {{-- Delete / archive (safe policy) --}}
+            <div id="delete-product" class="bg-white dark:bg-slate-800 rounded-xl border border-red-100 dark:border-red-900/40 p-4">
+                <h3 class="text-sm font-semibold text-red-600 mb-2">Delete / Archive product</h3>
+                @if(($deletion['decision'] ?? '') === 'blocked_stock')
+                    <p class="text-xs text-gray-600 dark:text-slate-300 mb-3">Cannot delete: <strong>{{ $deletion['stock_on_hand'] }} unit(s) still in stock</strong>. Adjust stock to zero first.</p>
+                @elseif(($deletion['decision'] ?? '') === 'archive')
+                    <p class="text-xs text-gray-600 dark:text-slate-300 mb-3">This product has history ({{ implode(', ', $deletion['reasons']) }}), so it will be <strong>archived</strong>: removed from product lists and search, order/report history kept.</p>
+                @else
+                    <p class="text-xs text-gray-600 dark:text-slate-300 mb-3">No stock and no order/purchase/stock references, so this product can be <strong>permanently deleted</strong>.</p>
+                @endif
+                <form method="POST" action="{{ route('products.destroy', $product) }}" class="flex flex-wrap items-center gap-3">
                     @csrf @method('DELETE')
-                    <button type="submit" class="px-4 py-2.5 text-sm font-medium text-red-600 bg-red-50 dark:bg-red-900/20 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors">
-                        Delete
+                    <label class="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300">
+                        <input type="checkbox" name="confirmed" value="1" id="product-delete-confirm"
+                               onchange="document.getElementById('product-delete-submit').disabled = !this.checked"
+                               @disabled(($deletion['decision'] ?? '') === 'blocked_stock')>
+                        <span>Confirm {{ ($deletion['decision'] ?? '') === 'archive' ? 'archive' : 'delete' }} of {{ $product->name }} (SKU: {{ $product->sku ?? '—' }})</span>
+                    </label>
+                    <button type="submit" id="product-delete-submit" disabled
+                            class="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed">
+                        {{ ($deletion['decision'] ?? '') === 'archive' ? 'Archive product' : 'Delete product' }}
                     </button>
                 </form>
             </div>

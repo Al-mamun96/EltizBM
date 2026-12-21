@@ -12,6 +12,7 @@ use App\Support\ProductFamily;
 use App\Support\ProductSearch;
 use App\Support\JubbaSkuAssignment;
 use App\Support\FamilyPriceUpdate;
+use App\Support\ProductDeletion;
 use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
@@ -174,7 +175,8 @@ class ProductController extends Controller
     {
         $this->authorizeProduct($product);
         $product->load(['category', 'brand', 'variants', 'billOfMaterials']);
-        return view('products.show', compact('product'));
+        $deletion = ProductDeletion::assess($product);
+        return view('products.show', compact('product', 'deletion'));
     }
 
     public function quickEdit(Product $product)
@@ -299,22 +301,48 @@ class ProductController extends Controller
         return redirect()->back()->with('success', 'Variant stock updated.');
     }
 
-    public function destroy(Product $product)
+    public function destroy(\Illuminate\Http\Request $request, Product $product)
     {
         // Deleting financial/operational records is admin-only; the UI hides these
         // buttons for other roles but the endpoint must enforce it too.
         abort_unless(auth()->user()->isAdmin(), 403, 'Only an admin can delete this.');
         $this->authorizeProduct($product);
+        if (!$request->boolean('confirmed')) {
+            return redirect()->back()->with('error', 'Tick the confirmation box to delete/archive this product. Nothing was changed.');
+        }
         $name = $product->name;
-        $this->logActivity('deleted', $product, [
-            'name'  => $product->name,
-            'sku'   => $product->sku,
-            'stock' => $product->stock,
+        $assessment = ProductDeletion::assess($product);
+
+        if ($assessment['decision'] === 'blocked_stock') {
+            return redirect()->back()->with('error',
+                "Cannot delete '{$name}': {$assessment['stock_on_hand']} unit(s) still in stock. Adjust stock to zero first. Nothing was changed.");
+        }
+
+        $this->logActivity($assessment['decision'] === 'archive' ? 'archived' : 'deleted', $product, [
+            'name'       => $product->name,
+            'sku'        => $product->sku,
+            'stock'      => $product->stock,
+            'references' => $assessment['references'],
         ]);
-        $product->delete();
+
+        if ($assessment['decision'] === 'archive') {
+            // Historical references exist: soft-delete + inactive keeps
+            // orders/reports intact while removing it from every list.
+            $product->update(['is_active' => false]);
+            $product->delete();
+            $reason = implode(', ', $assessment['reasons']);
+            return redirect()->route('products.index')
+                ->with('success', "Product '{$name}' archived (removed from lists, history kept) because it has: {$reason}.");
+        }
+
+        // No stock, no references: permanent delete is safe.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($product) {
+            $product->variants()->delete();
+            $product->forceDelete();
+        });
 
         return redirect()->route('products.index')
-            ->with('success', "Product '{$name}' deleted.");
+            ->with('success', "Product '{$name}' permanently deleted (no stock or references).");
     }
 
     // ── Generate barcode for a single product ────────────────
