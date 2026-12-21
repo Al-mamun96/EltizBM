@@ -180,6 +180,9 @@
             <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 overflow-hidden">
                 <div class="px-4 py-3 border-b border-gray-50 dark:border-slate-700">
                     <h3 class="text-sm font-semibold text-gray-900 dark:text-white">Variants ({{ $product->variants->count() }})</h3>
+                    @if($product->track_variant_stock)
+                    <p class="text-xs text-gray-400 dark:text-slate-500 mt-0.5">Stock is tracked per variant; total stock is the sum below. Edit a quantity and save.</p>
+                    @endif
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-sm">
@@ -197,7 +200,17 @@
                                 <td class="px-4 py-2.5 text-sm text-gray-700 dark:text-slate-200">{{ $variant->name }}</td>
                                 <td class="px-4 py-2.5 text-xs font-mono text-gray-500 dark:text-slate-400">{{ $variant->sku ?? '—' }}</td>
                                 <td class="px-4 py-2.5 text-right text-sm text-gray-700 dark:text-slate-200">৳{{ number_format($variant->price, 2) }}</td>
-                                <td class="px-4 py-2.5 text-right text-sm font-medium {{ $variant->stock <= 0 ? 'text-red-500' : 'text-green-600' }}">{{ $variant->stock }}</td>
+                                <td class="px-4 py-2.5 text-right text-sm font-medium {{ $variant->stock <= 0 ? 'text-red-500' : 'text-green-600' }}">
+                                    @if($product->track_variant_stock)
+                                    <form method="POST" action="{{ route('products.variants.stock', [$product, $variant->id]) }}" class="inline-flex items-center gap-1">
+                                        @csrf
+                                        <input type="number" name="stock" value="{{ $variant->stock }}" min="0" class="w-20 px-2 py-1 text-sm text-right border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white">
+                                        <button type="submit" class="px-2 py-1 text-xs font-medium text-primary-600 bg-primary-50 dark:bg-primary-900/20 rounded-lg hover:bg-primary-100">Save</button>
+                                    </form>
+                                    @else
+                                    {{ $variant->stock }}
+                                    @endif
+                                </td>
                             </tr>
                             @endforeach
                         </tbody>

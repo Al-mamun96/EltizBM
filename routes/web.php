@@ -139,6 +139,7 @@ Route::middleware(['auth', 'business'])->group(function () {
         Route::put('/{product}',     [ProductController::class, 'update'])->name('update');
         Route::delete('/{product}',  [ProductController::class, 'destroy'])->name('destroy');
         Route::post('/{product}/duplicate', [ProductController::class, 'duplicate'])->name('duplicate');
+        Route::post('/{product}/variants/{variant}/stock', [ProductController::class, 'updateVariantStock'])->whereNumber('variant')->name('variants.stock');
         Route::post('/{product}/generate-barcode', [ProductController::class, 'generateBarcode'])->name('generate-barcode');
         Route::post('/generate-barcodes-bulk',     [ProductController::class, 'generateBarcodesBulk'])->name('generate-barcodes-bulk');
         // Bill of Materials

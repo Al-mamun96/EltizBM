@@ -10,6 +10,6 @@ class FacebookReply extends Model
 
     protected function casts(): array
     {
-        return ['text' => 'encrypted', 'sent_at' => 'datetime'];
+        return ['text' => 'encrypted', 'secondary_text' => 'encrypted', 'sent_at' => 'datetime'];
     }
 }

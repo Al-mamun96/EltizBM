@@ -42,18 +42,43 @@ class BotApiController extends Controller
             ->where('is_active', true);
 
         if ($s = trim((string) $request->query('search'))) {
-            $query->where(function ($q) use ($s) {
-                $q->where('name', 'like', "%{$s}%")->orWhere('sku', 'like', "%{$s}%");
+            $like = '%'.addcslashes($s, '%_\\').'%';
+            // Search product AND variant name/SKU/attributes, so "black 42"
+            // style variant terms find their parent product.
+            $query->where(function ($q) use ($like) {
+                $q->where('name', 'like', $like)->orWhere('sku', 'like', $like)
+                    ->orWhereHas('variants', fn ($v) => $v->where('name', 'like', $like)
+                        ->orWhere('sku', 'like', $like)
+                        ->orWhere('attributes', 'like', $like));
             });
         }
         if ($cat = trim((string) $request->query('category'))) {
             $query->whereHas('category', fn ($c) => $c->where('name', 'like', "%{$cat}%"));
         }
+        if ($since = trim((string) $request->query('updated_since'))) {
+            $ts = strtotime($since);
+            if ($ts === false) {
+                return response()->json(['error' => ['code' => 'invalid_updated_since', 'message' => 'updated_since must be an ISO-8601 date/time.']], 422);
+            }
+            $query->where('updated_at', '>=', date('Y-m-d H:i:s', $ts));
+        }
 
-        $limit = min(max((int) $request->query('limit', 10), 1), 30);
-        $products = $query->orderByDesc('id')->limit($limit)->get();
+        // Backward compatible: `limit` still works; page/per_page add paging.
+        $perPage = min(max((int) $request->query('per_page', $request->query('limit', 10)), 1), 100);
+        $page = max((int) $request->query('page', 1), 1);
+        $total = (clone $query)->count();
+        $products = $query->orderByDesc('id')->forPage($page, $perPage)->get();
 
-        return response()->json(['data' => $products->map(fn ($p) => $this->productPayload($p))->values()]);
+        return response()->json([
+            'data' => $products->map(fn ($p) => $this->productPayload($p))->values(),
+            'meta' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'total_pages' => $perPage > 0 ? (int) ceil($total / $perPage) : 1,
+                'has_more' => ($page * $perPage) < $total,
+            ],
+        ]);
     }
 
     public function product(Request $request, int $id)
@@ -74,35 +99,127 @@ class BotApiController extends Controller
         $bizId = $this->bizId($request);
         $productId = (int) $request->query('product_id');
         $variantId = (int) $request->query('variant_id');
+        $sku = trim((string) $request->query('sku'));
+        $size = trim((string) $request->query('size'));
+        $colour = trim((string) $request->query('colour', $request->query('color')));
 
-        if ($variantId) {
-            $variant = ProductVariant::whereHas('product', fn ($p) => $p->where('business_id', $bizId))->find($variantId);
-            if (! $variant) {
+        // Lookup by SKU (product or variant) and/or size/colour terms.
+        if (!$variantId && !$productId && ($sku !== '' || $size !== '' || $colour !== '')) {
+            $variant = null;
+            if ($sku !== '') {
+                $variant = ProductVariant::with('product')
+                    ->where('sku', $sku)
+                    ->whereHas('product', fn ($q) => $q->where('business_id', $bizId)->where('is_active', true))
+                    ->first();
+                if (!$variant) {
+                    $product = Product::with('variants')->where('business_id', $bizId)
+                        ->where('is_active', true)->where('sku', $sku)->first();
+                    if ($product && $size === '' && $colour === '') {
+                        return response()->json($this->productStockPayload($product));
+                    }
+                    if (!$product) {
+                        return response()->json(['error' => ['code' => 'not_found', 'message' => 'No product or variant with that SKU.']], 404);
+                    }
+                    $variant = $this->matchVariant($product, $size, $colour);
+                    if (!$variant) {
+                        return response()->json(['error' => ['code' => 'variant_not_found', 'message' => 'No variant matches that size/colour.']], 404);
+                    }
+                }
+            } else {
+                // Size/colour without SKU/product is ambiguous across the
+                // catalogue; require a product anchor.
+                return response()->json(['error' => ['code' => 'ambiguous_lookup', 'message' => 'Supply product_id or sku together with size/colour.']], 422);
+            }
+            $variantId = $variant->id;
+        }
+
+        if ($variantId || ($productId && ($size !== '' || $colour !== ''))) {
+            if ($variantId) {
+                $variant = ProductVariant::with('product')
+                    ->whereHas('product', fn ($q) => $q->where('business_id', $bizId))->find($variantId);
+            } else {
+                $product = Product::with('variants')->where('business_id', $bizId)->find($productId);
+                $variant = $product ? $this->matchVariant($product, $size, $colour) : null;
+            }
+            if (!$variant) {
                 return response()->json(['error' => ['code' => 'not_found', 'message' => 'Variant not found.']], 404);
             }
+            $product = $variant->product;
+            $stock = $product->stockForVariant($variant);
+
             return response()->json([
+                'product_id' => $product->id,
                 'variant_id' => $variant->id,
-                'name'       => $variant->name,
+                'name' => $variant->name,
+                'product_name' => $product->name,
+                'sku' => $variant->sku,
                 'attributes' => $variant->attributes,
-                'stock'      => (int) $variant->product->stock,
-                'in_stock'   => !$variant->product->track_stock || (int) $variant->product->stock > 0,
-                'price'      => (float) ($variant->price ?? optional($variant->product)->current_price),
+                'track_stock' => (bool) $product->track_stock,
+                'track_variant_stock' => $product->usesVariantStock(),
+                'stock' => $stock,
+                'in_stock' => !$product->track_stock || $stock > 0,
+                'stock_status' => $product->variantStockStatus($variant),
+                'price' => (float) ($variant->price ?? $product->current_price),
+                'updated_at' => optional($variant->updated_at)->toIso8601String(),
             ]);
         }
 
-        $product = Product::where('business_id', $bizId)->find($productId);
-        if (! $product) {
+        $product = Product::with('variants')->where('business_id', $bizId)->find($productId);
+        if (!$product) {
             return response()->json(['error' => ['code' => 'not_found', 'message' => 'Product not found.']], 404);
         }
 
-        return response()->json([
-            'product_id'  => $product->id,
-            'name'        => $product->name,
+        return response()->json($this->productStockPayload($product));
+    }
+
+    private function productStockPayload(Product $product): array
+    {
+        $stock = $product->effectiveStock();
+
+        return [
+            'product_id' => $product->id,
+            'name' => $product->name,
+            'sku' => $product->sku,
             'track_stock' => (bool) $product->track_stock,
-            'stock'       => (int) $product->stock,
-            'in_stock'    => ! $product->track_stock || (int) $product->stock > 0,
-            'price'       => (float) $product->current_price,
-        ]);
+            'track_variant_stock' => $product->usesVariantStock(),
+            'stock' => $stock,
+            'in_stock' => !$product->track_stock || $stock > 0,
+            'stock_status' => $product->stockStatus(),
+            'price' => (float) $product->current_price,
+            'updated_at' => optional($product->updated_at)->toIso8601String(),
+            'variants' => $product->variants->map(fn ($v) => [
+                'variant_id' => $v->id,
+                'name' => $v->name,
+                'sku' => $v->sku,
+                'attributes' => $v->attributes,
+                'stock' => $product->stockForVariant($v),
+                'in_stock' => !$product->track_stock || $product->stockForVariant($v) > 0,
+                'stock_status' => $product->variantStockStatus($v),
+                'price' => (float) ($v->price ?? $product->current_price),
+            ])->values(),
+        ];
+    }
+
+    /** Exact-token size/colour match against variant name + attributes. */
+    private function matchVariant(Product $product, string $size, string $colour): ?ProductVariant
+    {
+        $terms = array_filter([mb_strtolower($size), mb_strtolower($colour)]);
+        if ($terms === []) {
+            return null;
+        }
+        $matches = $product->variants->filter(function ($v) use ($terms) {
+            $haystack = mb_strtolower($v->name.' '.json_encode($v->attributes ?? []));
+            foreach ($terms as $term) {
+                if (!preg_match('/(?<![\p{L}\p{N}])'.preg_quote($term, '/').'(?![\p{L}\p{N}])/u', $haystack)) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+
+        // Ambiguous size/colour must fail closed, never guess a variant.
+        return $matches->count() === 1 ? $matches->first() : null;
     }
 
     // ---------------- Orders ----------------
@@ -141,6 +258,16 @@ class BotApiController extends Controller
             'notes'              => 'nullable|string|max:1000',
         ]);
 
+        return $this->createOrder($data, $bizId, $request->attributes->get('bot_actor_id'));
+    }
+
+    /**
+     * Shared order creation for the bot API and the human-approved
+     * Facebook-event order endpoint. Prices/stock always resolve server-side;
+     * client-supplied prices are never accepted.
+     */
+    public function createOrder(array $data, int $bizId, ?int $createdBy)
+    {
         // Resolve each line against ERP (authoritative price + stock).
         $lines = [];
         $requestedStock = [];
@@ -152,7 +279,8 @@ class BotApiController extends Controller
 
             $variant = null;
             $price = (float) $product->current_price;
-            $available = (int) $product->stock;
+            $product->loadMissing('variants');
+            $available = $product->effectiveStock();
 
             if (! empty($it['variant_id'])) {
                 $variant = ProductVariant::where('product_id', $product->id)->lockForUpdate()->find($it['variant_id']);
@@ -164,7 +292,17 @@ class BotApiController extends Controller
                 }
             }
 
-            $stockKey = (string) $product->id;
+            if ($product->usesVariantStock()) {
+                // Opt-in variant stock: size/colour is mandatory and that
+                // variant alone must cover the aggregated demand.
+                if (!$variant) {
+                    return response()->json(['error' => ['code' => 'variant_required', 'message' => "{$product->name} tracks stock per variant; supply variant_id."]], 422);
+                }
+                $available = (int) $variant->stock;
+                $stockKey = 'variant:'.$variant->id;
+            } else {
+                $stockKey = (string) $product->id;
+            }
             $requestedStock[$stockKey] = ($requestedStock[$stockKey] ?? 0) + (int) $it['quantity'];
             if ($product->track_stock && $available < $requestedStock[$stockKey]) {
                 return response()->json([
@@ -179,7 +317,6 @@ class BotApiController extends Controller
         $paid     = (float) ($data['paid_amount'] ?? 0);
         $source   = $data['source'] ?? 'messenger';
         $payMethod = $data['payment_method'] ?? 'cod';
-        $createdBy = $request->attributes->get('bot_actor_id');
 
         $expectedTotal = collect($lines)->sum(fn ($line) => $line['price'] * $line['quantity']) + $shipping;
         if ($paid > $expectedTotal || $expectedTotal > 9999999999.99) {
@@ -315,8 +452,11 @@ class BotApiController extends Controller
             'sale_price'    => $p->sale_price !== null ? (float) $p->sale_price : null,
             'current_price' => (float) $p->current_price,
             'track_stock'   => (bool) $p->track_stock,
-            'stock'         => (int) $p->stock,
-            'in_stock'      => ! $p->track_stock || (int) $p->stock > 0,
+            'track_variant_stock' => $p->usesVariantStock(),
+            'stock'         => $p->effectiveStock(),
+            'in_stock'      => ! $p->track_stock || $p->effectiveStock() > 0,
+            'stock_status'  => $p->stockStatus(),
+            'updated_at'    => optional($p->updated_at)->toIso8601String(),
             'is_active'     => (bool) $p->is_active,
             'category'      => optional($p->category)->name,
             'brand'         => optional($p->brand)->name,
@@ -328,8 +468,10 @@ class BotApiController extends Controller
                 'sku'        => $v->sku,
                 'attributes' => $v->attributes,
                 'price'      => (float) ($v->price ?? $p->current_price),
-                'stock'      => (int) $p->stock,
-                'in_stock'   => !$p->track_stock || (int) $p->stock > 0,
+                'stock'      => $p->stockForVariant($v),
+                'in_stock'   => !$p->track_stock || $p->stockForVariant($v) > 0,
+                'stock_status' => $p->variantStockStatus($v),
+                'updated_at' => optional($v->updated_at)->toIso8601String(),
             ])->values(),
         ];
     }

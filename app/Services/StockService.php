@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\StockAdjustment;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -13,7 +14,10 @@ use Illuminate\Validation\ValidationException;
  * StockService — Single source of truth for all inventory movements.
  *
  * Stock is tracked on a single "Main Warehouse" per business: products.stock is
- * the only authoritative quantity. The warehouses / warehouse_stocks tables are
+ * the authoritative quantity, EXCEPT for products where the owner opted into
+ * variant-level stock (products.track_variant_stock). For those, each
+ * product_variants.stock is authoritative and products.stock is maintained as
+ * the sum of its variants. The warehouses / warehouse_stocks tables are
  * retained for historical records but are no longer read or written.
  *
  * Replaces duplicated stock logic in:
@@ -99,6 +103,7 @@ class StockService
         string $reason = ''
     ): Product {
         $product = Product::where('id', $productId)->where('business_id', $businessId)->firstOrFail();
+        $this->assertProductLevelStockAllowed($product);
         $before  = $product->stock;
 
         $after = match ($type) {
@@ -120,6 +125,7 @@ class StockService
     public function setStock(int $businessId, int $productId, float $newStock, string $reason = 'Manual count'): Product
     {
         $product = Product::where('id', $productId)->where('business_id', $businessId)->firstOrFail();
+        $this->assertProductLevelStockAllowed($product);
         $before  = $product->stock;
         $diff    = $newStock - $before;
         $type    = $diff >= 0 ? 'increase' : 'decrease';
@@ -142,6 +148,11 @@ class StockService
 
         $product = Product::where('id', $productId)->where('business_id', $bizId)->first();
         if (!$product) return;
+        // Receiving into a variant-tracked product must name a variant; a
+        // product-level receipt would break products.stock = sum(variants).
+        if ($product->usesVariantStock()) {
+            throw ValidationException::withMessages(['stock' => "{$product->name} tracks stock per variant. Receive stock against a specific size/colour variant instead."]);
+        }
 
         $before = $product->stock;
         $after  = $before + $qty;
@@ -174,10 +185,13 @@ class StockService
                 throw ValidationException::withMessages(['returns' => 'This order has already been cancelled or returned.']);
             }
 
-            $quantities = $order->items()->get()->whereNotNull('product_id')->groupBy('product_id')
-                ->map(fn ($items) => (int) $items->sum('quantity'));
+            $items = $order->items()->get()->whereNotNull('product_id');
+            $quantities = $items->groupBy('product_id')
+                ->map(fn ($rows) => (int) $rows->sum('quantity'));
             $products = Product::where('business_id', $order->business_id)->whereIn('id', $quantities->keys())
                 ->orderBy('id')->lockForUpdate()->get();
+            $variants = ProductVariant::whereIn('product_id', $quantities->keys())
+                ->orderBy('id')->lockForUpdate()->get()->groupBy('product_id');
 
             // Units already given back by earlier partial returns are not restored twice.
             $returned = StockAdjustment::where('business_id', $order->business_id)->where('type', 'return')
@@ -187,36 +201,150 @@ class StockService
             $moved = 0;
             foreach ($products as $product) {
                 if (!$product->track_stock) continue;
+                $product->setRelation('variants', $variants->get($product->id, collect()));
                 $qty = $quantities[$product->id];
                 if ($restoring) $qty = max(0, $qty - (int) ($returned[$product->id] ?? 0));
 
                 if ($partial !== null) {
+                    // Partial returns are recorded per product (the returned
+                    // size/colour is not captured), so they stay product-level
+                    // even for variant-tracked products. See docs.
                     $requested = (int) ($partial[$product->id] ?? 0);
                     if ($requested > $qty) {
                         throw ValidationException::withMessages(['returns' => "Only {$qty} unreturned unit(s) of {$product->name} remain in this order."]);
                     }
                     $qty = max(0, $requested);
+                    if ($qty === 0) continue;
+                    $moved += $this->moveProductStock($order, $product, $qty, true, 'Partial return');
+                    continue;
                 }
                 if ($qty === 0) continue;
 
-                $before = (int) $product->stock;
-                $after  = $restoring ? $before + $qty : max(0, $before - $qty);
-                $product->update(['stock' => $after]);
+                if (!$product->usesVariantStock()) {
+                    $moved += $this->moveProductStock($order, $product, $qty, $restoring, $restoring ? 'Return/Cancel' : 'Sale');
+                    continue;
+                }
 
-                // The audit row also records partial-return quantities; fail atomically if it cannot be saved.
-                StockAdjustment::create([
-                    'business_id' => $order->business_id, 'product_id' => $product->id,
-                    'created_by' => auth()->id() ?? $order->created_by,
-                    'type' => $restoring ? 'return' : 'decrease', 'quantity' => $qty,
-                    'quantity_before' => $before, 'quantity_after' => $after,
-                    'reason' => ($partial !== null ? 'Partial return' : ($restoring ? 'Return/Cancel' : 'Sale')) . " - Order #{$order->order_number}",
-                ]);
+                // Variant-tracked: every deducted unit must name its variant.
+                $lines = $items->where('product_id', $product->id);
+                $variantQty = $lines->whereNotNull('variant_id')->groupBy('variant_id')
+                    ->map(fn ($rows) => (int) $rows->sum('quantity'));
+                $noVariantQty = (int) $lines->whereNull('variant_id')->sum('quantity');
+                // Earlier partial returns already restored some units at
+                // product level; do not restore them again here.
+                $alreadyReturned = $restoring ? (int) ($returned[$product->id] ?? 0) : 0;
+                $noVariantQty = max(0, $noVariantQty - $alreadyReturned);
+                $alreadyReturned = max(0, $alreadyReturned - (int) $lines->whereNull('variant_id')->sum('quantity'));
 
-                $moved += $qty;
+                if (!$restoring && $noVariantQty > 0) {
+                    throw ValidationException::withMessages([
+                        'items' => "{$product->name} tracks stock per variant. Select a size/colour variant for every line before saving this order.",
+                    ]);
+                }
+
+                foreach ($variantQty as $variantId => $lineQty) {
+                    $lineQty = max(0, $lineQty - $alreadyReturned);
+                    $alreadyReturned = max(0, $alreadyReturned - (int) $variantQty[$variantId]);
+                    if ($lineQty === 0) continue;
+                    $variant = $product->variants->firstWhere('id', (int) $variantId);
+                    if (!$variant) {
+                        throw ValidationException::withMessages([
+                            'items' => "A selected variant of {$product->name} no longer exists. Re-select the size/colour before saving.",
+                        ]);
+                    }
+                    if (!$restoring && (int) $variant->stock < $lineQty) {
+                        throw ValidationException::withMessages([
+                            'items' => "Only {$variant->stock} unit(s) of {$product->name} ({$variant->name}) are in stock.",
+                        ]);
+                    }
+                    $before = (int) $variant->stock;
+                    $after = $restoring ? $before + $lineQty : $before - $lineQty;
+                    $variant->update(['stock' => $after]);
+                    StockAdjustment::create([
+                        'business_id' => $order->business_id, 'product_id' => $product->id,
+                        'variant_id' => $variant->id,
+                        'created_by' => auth()->id() ?? $order->created_by,
+                        'type' => $restoring ? 'return' : 'decrease', 'quantity' => $lineQty,
+                        'quantity_before' => $before, 'quantity_after' => $after,
+                        'reason' => ($restoring ? 'Return/Cancel' : 'Sale') . " - Order #{$order->order_number} ({$variant->name})",
+                    ]);
+                    $moved += $lineQty;
+                }
+
+                if ($restoring && $noVariantQty > 0) {
+                    // Pre-opt-in order line without a variant: restore at
+                    // product level so cancelling never gets blocked. The
+                    // owner should recount variants afterwards (documented).
+                    $moved += $this->moveProductStock($order, $product, $noVariantQty, true, 'Return/Cancel (no variant recorded)');
+                } else {
+                    $this->syncProductStockFromVariants($product);
+                }
             }
 
             return $moved;
         });
+    }
+
+    /** One audited product-level movement. Returns units moved. */
+    private function moveProductStock(Order $order, Product $product, int $qty, bool $restoring, string $label): int
+    {
+        $before = (int) $product->stock;
+        $after = $restoring ? $before + $qty : max(0, $before - $qty);
+        $product->update(['stock' => $after]);
+
+        // The audit row also records partial-return quantities; fail atomically if it cannot be saved.
+        StockAdjustment::create([
+            'business_id' => $order->business_id, 'product_id' => $product->id,
+            'created_by' => auth()->id() ?? $order->created_by,
+            'type' => $restoring ? 'return' : 'decrease', 'quantity' => $qty,
+            'quantity_before' => $before, 'quantity_after' => $after,
+            'reason' => "{$label} - Order #{$order->order_number}",
+        ]);
+
+        return $qty;
+    }
+
+    /** products.stock is a maintained cache: sum of variant stock. */
+    public function syncProductStockFromVariants(Product $product): void
+    {
+        $sum = (int) ProductVariant::where('product_id', $product->id)->sum('stock');
+        if ((int) $product->stock !== $sum) {
+            $product->update(['stock' => $sum]);
+        }
+    }
+
+    /**
+     * Set one variant's stock to an exact value (owner stock entry) and keep
+     * products.stock = sum(variants). Audited like every other movement.
+     */
+    public function setVariantStock(int $businessId, int $productId, int $variantId, int $newStock, string $reason = 'Variant stock count'): ProductVariant
+    {
+        return DB::transaction(function () use ($businessId, $productId, $variantId, $newStock, $reason) {
+            $product = Product::where('id', $productId)->where('business_id', $businessId)->lockForUpdate()->firstOrFail();
+            $variant = ProductVariant::where('product_id', $product->id)->whereKey($variantId)->lockForUpdate()->firstOrFail();
+            $before = (int) $variant->stock;
+            $variant->update(['stock' => max(0, $newStock)]);
+            $this->syncProductStockFromVariants($product);
+            StockAdjustment::create([
+                'business_id' => $businessId, 'product_id' => $product->id, 'variant_id' => $variant->id,
+                'created_by' => auth()->id(),
+                'type' => $newStock >= $before ? 'increase' : 'decrease',
+                'quantity' => abs($newStock - $before),
+                'quantity_before' => $before, 'quantity_after' => max(0, $newStock),
+                'reason' => "{$reason} ({$variant->name})",
+            ]);
+
+            return $variant->fresh();
+        });
+    }
+
+    private function assertProductLevelStockAllowed(Product $product): void
+    {
+        if ($product->usesVariantStock()) {
+            throw ValidationException::withMessages([
+                'stock' => "{$product->name} tracks stock per variant. Adjust the size/colour variant stock on the product page instead.",
+            ]);
+        }
     }
 
     // ──────────────────────────────────────────────

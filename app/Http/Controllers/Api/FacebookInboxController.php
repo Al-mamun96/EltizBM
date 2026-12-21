@@ -10,32 +10,124 @@ use Illuminate\Validation\Rule;
 
 class FacebookInboxController extends Controller
 {
+    /**
+     * Claim up to `limit` (1–10, default 1) queued events with leases.
+     *
+     * Backward compatible: the response always contains `event` +
+     * `lease_token` for the first claimed event (or null), and additionally
+     * an `events` array with every claimed event for batch consumers.
+     */
     public function claim(Request $request)
     {
+        $data = $request->validate([
+            'limit' => 'nullable|integer|min:1|max:10',
+        ]);
+        $limit = (int) ($data['limit'] ?? 1);
         $business = $request->attributes->get('business_id');
         $connection = $request->attributes->get('bot_automation');
         if (empty($connection->settings['facebook_receive_enabled']) || empty($connection->secrets['facebook_page_token'])) {
-            return response()->json(['event' => null]);
+            return response()->json(['event' => null, 'lease_token' => null, 'events' => []]);
         }
 
-        return DB::transaction(function () use ($business, $connection) {
+        $claimed = DB::transaction(function () use ($business, $connection, $limit) {
             DB::table('businesses')->where('id', $business)->lockForUpdate()->first();
             FacebookInboxEvent::where('business_id', $business)->where('status', 'processing')->where('lease_until', '<', now())->where('attempts', '>=', 3)
                 ->update(['status' => 'handover', 'reason' => 'AI processing did not finish after three attempts.', 'lease_hash' => null, 'lease_until' => null]);
-            $event = FacebookInboxEvent::where('business_id', $business)->where('page_id', $connection->settings['facebook_page_id'])
-                ->where('attempts', '<', 3)->where(fn ($q) => $q->where('status', 'queued')->orWhere(fn ($q) => $q->where('status', 'processing')->where('lease_until', '<', now())))
-                ->orderBy('id')->lockForUpdate()->first();
-            if (! $event) {
-                return response()->json(['event' => null]);
-            }
-            $lease = bin2hex(random_bytes(32));
-            $event->update(['status' => 'processing', 'attempts' => $event->attempts + 1, 'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addMinutes(10)]);
 
-            $mapping = app(\App\Services\FacebookAutomaticReply::class)->context($event);
-            $product = $mapping?->product;
-            $context = $product ? ['id'=>$product->id,'name'=>$product->name,'sku'=>$product->sku,'price'=>(float)$product->current_price,'in_stock'=>!$product->track_stock || (int)$product->stock>0] : null;
-            return response()->json(['event' => ['id' => $event->id, 'kind' => $event->kind, 'page_id' => $event->page_id, 'payload' => $event->payload, 'product_context'=>$context], 'lease_token' => $lease]);
+            $events = FacebookInboxEvent::where('business_id', $business)->where('page_id', $connection->settings['facebook_page_id'])
+                ->where('attempts', '<', 3)
+                ->where(fn ($q) => $q->where('status', 'queued')->orWhere(fn ($q) => $q->where('status', 'processing')->where('lease_until', '<', now())))
+                ->orderBy('id')->limit($limit)->lockForUpdate()->get();
+
+            $out = [];
+            foreach ($events as $event) {
+                $lease = bin2hex(random_bytes(32));
+                $senderHash = $event->sender_hash ?: $this->senderHash($event);
+                $event->update([
+                    'status' => 'processing', 'attempts' => $event->attempts + 1,
+                    'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addMinutes(10),
+                    'sender_hash' => $senderHash,
+                ]);
+                $out[] = ['event' => $this->eventPayload($event->fresh(), $senderHash), 'lease_token' => $lease];
+            }
+
+            return $out;
         });
+
+        return response()->json([
+            'event' => $claimed[0]['event'] ?? null,
+            'lease_token' => $claimed[0]['lease_token'] ?? null,
+            'events' => $claimed,
+        ]);
+    }
+
+    private function eventPayload(FacebookInboxEvent $event, ?string $senderHash): array
+    {
+        $mapping = app(\App\Services\FacebookAutomaticReply::class)->context($event);
+        $product = $mapping?->product;
+        $context = null;
+        if ($product) {
+            $context = [
+                'id' => $product->id, 'name' => $product->name, 'sku' => $product->sku,
+                'price' => (float) $product->current_price,
+                'in_stock' => !$product->track_stock || $product->effectiveStock() > 0,
+                'stock_status' => $product->stockStatus(),
+                'track_variant_stock' => $product->usesVariantStock(),
+                'variants' => $product->variants->map(fn ($v) => [
+                    'id' => $v->id, 'name' => $v->name, 'sku' => $v->sku,
+                    'attributes' => $v->attributes,
+                    'price' => (float) ($v->price ?? $product->current_price),
+                    'in_stock' => !$product->track_stock || $product->stockForVariant($v) > 0,
+                    'stock_status' => $product->variantStockStatus($v),
+                ])->values(),
+            ];
+        }
+
+        return [
+            'id' => $event->id, 'kind' => $event->kind, 'page_id' => $event->page_id,
+            'payload' => $event->payload, 'product_context' => $context,
+            'conversation_history' => $this->conversationHistory($event, $senderHash),
+        ];
+    }
+
+    /**
+     * Recent turns with the same sender on the same Page/business, oldest
+     * first, capped at 10. Only customer text and replies actually sent are
+     * included — never drafts, sender ids, or other customers' content.
+     */
+    private function conversationHistory(FacebookInboxEvent $event, ?string $senderHash): array
+    {
+        if (!$senderHash) {
+            return [];
+        }
+        $prior = FacebookInboxEvent::with('reply')
+            ->where('business_id', $event->business_id)
+            ->where('page_id', $event->page_id)
+            ->where('sender_hash', $senderHash)
+            ->where('id', '<', $event->id)
+            ->orderByDesc('id')->limit(10)->get()->reverse();
+
+        $history = [];
+        foreach ($prior as $item) {
+            $text = trim((string) ($item->payload['text'] ?? ''));
+            if ($text !== '') {
+                $history[] = ['direction' => 'customer', 'kind' => $item->kind, 'text' => mb_substr($text, 0, 1000),
+                    'at' => optional($item->created_at)->toIso8601String()];
+            }
+            if ($item->reply && $item->reply->status === 'sent') {
+                $history[] = ['direction' => 'page', 'kind' => $item->kind, 'text' => mb_substr((string) $item->reply->text, 0, 1000),
+                    'at' => optional($item->reply->sent_at)->toIso8601String()];
+            }
+        }
+
+        return array_slice($history, -10);
+    }
+
+    private function senderHash(FacebookInboxEvent $event): ?string
+    {
+        $sender = (string) ($event->payload['sender_id'] ?? '');
+
+        return $sender !== '' && $sender !== '0' ? hash('sha256', $sender) : null;
     }
 
     public function draft(Request $request, int $id)
@@ -52,5 +144,68 @@ class FacebookInboxController extends Controller
             return response()->json(['id' => $event->id, 'status' => $event->status, 'sent' => false]);
         });
     }
-    public function automatic(Request $request, int $id, \App\Services\FacebookAutomaticReply $replies) { return response()->json($replies->attempt((int)$request->attributes->get('business_id'),$id)); }
+
+    public function automatic(Request $request, int $id, \App\Services\FacebookAutomaticReply $replies)
+    {
+        return response()->json($replies->attempt((int) $request->attributes->get('business_id'), $id));
+    }
+
+    /**
+     * Create an ERP order from a Facebook event. Human-approved only: the
+     * caller must assert a human approved this exact order (e.g. an approval
+     * step in n8n) — AI-drafted text alone must never create an order.
+     * Requires orders:write + Idempotency-Key (route middleware). Prices and
+     * stock resolve server-side via the shared bot order path, and one event
+     * can produce at most one order.
+     */
+    public function order(Request $request, int $id, BotApiController $orders)
+    {
+        $business = (int) $request->attributes->get('business_id');
+        $data = $request->validate([
+            'human_approved' => 'required|accepted',
+            'approved_by' => 'nullable|string|max:120',
+            'customer.name' => 'required|string|max:120',
+            'customer.phone' => 'required|string|max:20',
+            'customer.address' => 'nullable|string|max:255',
+            'customer.area' => 'nullable|string|max:120',
+            'customer.district' => 'nullable|string|max:120',
+            'items' => 'required|array|min:1|max:100',
+            'items.*.product_id' => 'required|integer',
+            'items.*.variant_id' => 'nullable|integer',
+            'items.*.quantity' => 'required|integer|min:1|max:1000000',
+            'payment_method' => 'nullable|in:cash,card,bkash,nagad,rocket,bank,cod,other',
+            'shipping_charge' => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
+            'paid_amount' => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
+            'notes' => 'nullable|string|max:1000',
+        ]);
+
+        $event = FacebookInboxEvent::where('business_id', $business)->whereKey($id)->firstOrFail();
+        if ($event->order_id) {
+            return response()->json(['error' => ['code' => 'order_already_created', 'message' => 'An order was already created from this event.', 'order_id' => $event->order_id]], 409);
+        }
+        if (!in_array($event->status, ['review', 'handover', 'sent'], true)) {
+            return response()->json(['error' => ['code' => 'event_not_ready', 'message' => 'Wait for processing/review to finish before creating an order from this event.']], 409);
+        }
+
+        $data['source'] = 'messenger';
+        $data['notes'] = trim(($data['notes'] ?? '').' [Facebook event #'.$event->id
+            .(!empty($data['approved_by']) ? ', approved by '.$data['approved_by'] : '').']');
+        unset($data['human_approved'], $data['approved_by']);
+
+        $response = $orders->createOrder($data, $business, $request->attributes->get('bot_actor_id'));
+        if ($response->getStatusCode() === 201) {
+            $payload = json_decode($response->getContent(), true);
+            $orderId = \App\Models\Order::where('business_id', $business)
+                ->where('order_number', $payload['order_number'] ?? '')->value('id');
+            // Guard against a concurrent second order for the same event.
+            $linked = FacebookInboxEvent::whereKey($event->id)->whereNull('order_id')
+                ->update(['order_id' => $orderId, 'reason' => 'Order '.($payload['order_number'] ?? '').' created after human approval.']);
+            $payload['event_id'] = $event->id;
+            $payload['event_linked'] = (bool) $linked;
+
+            return response()->json($payload, 201);
+        }
+
+        return $response;
+    }
 }

@@ -9,6 +9,7 @@ use App\Models\Customer;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\Transaction;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -287,6 +288,9 @@ class OrderService
             ->whereIn('id', collect($items)->pluck('product_id')->filter()->unique())
             ->get(['id', 'name', 'price', 'sale_price'])
             ->keyBy('id');
+        $variants = ProductVariant::whereIn('product_id', $catalog->keys())
+            ->whereIn('id', collect($items)->pluck('variant_id')->filter()->unique())
+            ->get()->keyBy('id');
 
         foreach ($items as $i => $item) {
             $qty      = max(1, (int) ($item['quantity'] ?? 1));
@@ -295,7 +299,10 @@ class OrderService
             $product  = $catalog->get($item['product_id'] ?? null);
 
             if ($product) {
-                $catalogPrice = (float) ($product->sale_price ?: $product->price);
+                $variant = $variants->get($item['variant_id'] ?? null);
+                $catalogPrice = $variant && (int) $variant->product_id === (int) $product->id && $variant->price !== null
+                    ? (float) $variant->price
+                    : (float) ($product->sale_price ?: $product->price);
                 $price        = $catalogPrice;
 
                 if (abs($sent - $catalogPrice) > 0.001) {
@@ -349,11 +356,34 @@ class OrderService
 
         $products = Product::where('business_id', $businessId)
             ->whereIn('id', $demand->keys())
-            ->get(['id', 'name', 'stock', 'track_stock'])->keyBy('id');
+            ->with('variants')
+            ->get()->keyBy('id');
+
+        $variantDemand = collect($items)
+            ->filter(fn ($item) => (int) ($item['variant_id'] ?? 0) > 0)
+            ->groupBy(fn ($item) => (int) $item['variant_id'])
+            ->map(fn ($rows) => (int) $rows->sum(fn ($item) => (int) ($item['quantity'] ?? 0)));
 
         foreach ($items as $index => $item) {
             $product = $products->get((int) ($item['product_id'] ?? 0));
             if (!$product || !$product->track_stock) continue;
+
+            if ($product->usesVariantStock()) {
+                // Opt-in variant stock: the size/colour must be named and
+                // that variant alone must cover the aggregated demand.
+                $variant = $product->variants->firstWhere('id', (int) ($item['variant_id'] ?? 0));
+                if (!$variant) {
+                    throw ValidationException::withMessages([
+                        "items.{$index}.variant_id" => "Select a size/colour variant for {$product->name}; it tracks stock per variant.",
+                    ]);
+                }
+                if ((int) $variant->stock < $variantDemand[$variant->id]) {
+                    throw ValidationException::withMessages([
+                        "items.{$index}.quantity" => "Only {$variant->stock} unit(s) of {$product->name} ({$variant->name}) are in stock.",
+                    ]);
+                }
+                continue;
+            }
 
             if ((float) $product->stock < $demand[$product->id]) {
                 throw ValidationException::withMessages([
@@ -389,9 +419,15 @@ class OrderService
                     ->first()
                 : null;
 
+            $variant = $product && !empty($item['variant_id'])
+                ? ProductVariant::where('product_id', $product->id)->find((int) $item['variant_id'])
+                : null;
+
             OrderItem::create([
                 'order_id'     => $order->id,
                 'product_id'   => $product?->id,
+                'variant_id'   => $variant?->id,
+                'sku'          => $variant?->sku ?? $product?->sku,
                 'product_name' => $item['product_name'],
                 'price'        => $item['price'],
                 'cost_price'   => $item['cost_price'] ?? 0,
