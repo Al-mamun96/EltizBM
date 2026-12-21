@@ -9,6 +9,7 @@ use App\Models\Attribute;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use App\Support\ProductFamily;
+use App\Support\ProductSearch;
 use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
@@ -21,13 +22,22 @@ class ProductController extends Controller
             ->with(['category', 'brand'])
             ->orderByDesc('created_at');
 
-        // Search
-        if ($search = $request->search) {
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('sku', 'like', "%{$search}%")
-                  ->orWhere('barcode', 'like', "%{$search}%");
-            });
+        // Search: full term + separator-split parts, so SKU shorthand
+        // like "w50/21" matches SKU/name/variant SKU. Exact SKU first.
+        if ($search = trim((string) $request->search)) {
+            $terms = array_unique(array_merge([$search], ProductSearch::terms($search)));
+            $query->where(function ($q) use ($terms) {
+                foreach ($terms as $term) {
+                    $like = '%' . ProductSearch::likeEscape($term) . '%';
+                    $q->orWhere('name', 'like', $like)
+                      ->orWhere('sku', 'like', $like)
+                      ->orWhere('barcode', 'like', $like)
+                      ->orWhereHas('variants', fn ($v) => $v->where('sku', 'like', $like)
+                          ->orWhere('name', 'like', $like));
+                }
+            })->reorder()->orderByRaw('CASE WHEN LOWER(sku) = ? THEN 0 WHEN LOWER(sku) LIKE ? THEN 1 ELSE 2 END',
+                [mb_strtolower($search), '%' . ProductSearch::likeEscape(mb_strtolower($search)) . '%'])
+              ->orderByDesc('created_at');
         }
 
         // Category filter
@@ -440,22 +450,33 @@ class ProductController extends Controller
     // ?grouped=1 returns families with their variations + stock status.
     public function apiSearch(Request $request)
     {
-        $bizId  = auth()->user()->business_id;
-        $tokens = collect(preg_split('/\s+/', trim((string) $request->q)))
-            ->filter(fn ($t) => mb_strlen($t) >= 2)->take(6)->values();
+        $bizId = auth()->user()->business_id;
+        $q = trim((string) $request->q);
+        // Candidate fetch is broad (full query + separator-split parts,
+        // e.g. "w50/21" -> w50/21, w50, 21); ProductSearch::score then
+        // filters and ranks, exact SKU first.
+        $terms = array_slice(array_unique(array_merge([$q], ProductSearch::terms($q))), 0, 12);
 
         $query = Product::where('business_id', $bizId)->where('is_active', true)->with('variants');
-        foreach ($tokens as $token) {
-            $query->where(function ($q) use ($token) {
-                $q->where('name', 'like', "%{$token}%")
-                  ->orWhere('sku', 'like', "%{$token}%")
-                  ->orWhere('barcode', $token)
-                  ->orWhereHas('variants', fn ($v) => $v->where('name', 'like', "%{$token}%")
-                      ->orWhere('sku', 'like', "%{$token}%")
-                      ->orWhere('attributes', 'like', "%{$token}%"));
+        if ($q !== '') {
+            $query->where(function ($outer) use ($terms) {
+                foreach ($terms as $term) {
+                    if ($term === '') continue;
+                    $like = '%' . ProductSearch::likeEscape($term) . '%';
+                    $outer->orWhere('name', 'like', $like)
+                        ->orWhere('sku', 'like', $like)
+                        ->orWhere('barcode', 'like', $like)
+                        ->orWhereHas('variants', fn ($v) => $v->where('name', 'like', $like)
+                            ->orWhere('sku', 'like', $like)
+                            ->orWhere('attributes', 'like', $like));
+                }
             });
         }
-        $products = $query->orderBy('name')->limit(200)->get();
+        $products = $query->limit(1000)->get()
+            ->map(fn ($p) => ['p' => $p, 'score' => ProductSearch::score($p, $q)])
+            ->filter(fn ($x) => $x['score'] > 0)
+            ->sortBy([['score', 'desc'], fn ($a, $b) => strcasecmp($a['p']->name, $b['p']->name)])
+            ->take(200)->map(fn ($x) => $x['p'])->values();
 
         $row = fn ($p) => [
             'id' => $p->id, 'name' => $p->name, 'sku' => $p->sku, 'barcode' => $p->barcode,
@@ -481,8 +502,12 @@ class ProductController extends Controller
                 'total_stock' => $f['total_stock'],
                 'in_stock_count' => $f['in_stock_count'],
                 'price_min' => $f['price_min'], 'price_max' => $f['price_max'],
-                'variations' => $f['products']->map($row)->values(),
+                // Keep search ranking inside the family (exact SKU first).
+                'variations' => $f['products']->sortBy(fn ($p) => $products->search(fn ($x) => $x->id === $p->id))->map($row)->values(),
             ]);
+            // Families containing the best match first.
+            $families = $families->sortBy(fn ($f) => collect($f['variations'])
+                ->map(fn ($v) => $products->search(fn ($x) => $x->id === $v['id']))->min())->values();
             return response()->json($families);
         }
         return response()->json($products->take(50)->map($row)->values());
