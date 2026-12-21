@@ -92,10 +92,16 @@
                 @csrf
                 <button type="submit" class="px-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm font-medium text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700">Preview SKUs</button>
             </form>
-            <form method="POST" action="{{ route('products.jubba-sku.apply') }}"
-                  onsubmit="return confirm('Apply Al Baseet + Rayaan Classic SKUs? Existing SKUs of matched variations will be overwritten. Nothing will be deleted.')">
+            <form method="POST" action="{{ route('products.jubba-sku.apply') }}" class="flex items-center gap-3">
                 @csrf
-                <button type="submit" class="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-medium">Apply SKUs</button>
+                <label for="jubba-sku-confirm" class="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
+                    <input type="checkbox" id="jubba-sku-confirm" name="confirmed" value="1" required
+                           class="rounded border-gray-300 dark:border-slate-600 text-primary-600"
+                           onchange="document.getElementById('jubba-sku-apply').disabled = !this.checked">
+                    <span>Confirm: overwrite matched SKUs (nothing deleted)</span>
+                </label>
+                <button type="submit" id="jubba-sku-apply" disabled
+                        class="px-4 py-2 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium">Apply SKUs</button>
             </form>
         </div>
 

@@ -456,8 +456,13 @@ class ProductController extends Controller
     }
 
     /** Apply Al Baseet + Rayaan Classic SKUs. No create/delete; duplicates skipped. */
-    public function jubbaSkuApply()
+    public function jubbaSkuApply(Request $request)
     {
+        if (! $request->boolean('confirmed')) {
+            return redirect()->route('products.sync')
+                ->with('error', 'Tick the confirmation checkbox before applying Jubba SKUs. Nothing was changed.');
+        }
+
         $r = JubbaSkuAssignment::apply(auth()->user()->business_id);
         $msg = "Jubba SKU applied: {$r['updated']} product(s) updated "
              . "({$r['variant_rows_updated']} variant row(s)), "
