@@ -1,15 +1,19 @@
 <?php
 namespace App\Services;
 
+use App\Models\ActivityLog;
 use App\Models\Transaction;
 use App\Support\ExpenseCsvParser;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 
 /**
- * Read-only report of possible duplicates created by the approved expense
- * CSV import: an imported CSVEXP- row beside a protected/linked original
- * that was kept during replacement. Nothing is deleted or changed.
+ * Report of possible duplicates created by the approved expense CSV import:
+ * an imported CSVEXP- row beside a protected/linked original that was kept
+ * during replacement. Preview/download never change data; removeSelected()
+ * soft-deletes only ticked imported rows after revalidating them against
+ * the current pair set, always keeping the originals.
  *
  * Exact = same date + exact amount. Near = same date with amount
  * difference <= ৳100, or normalized-title similarity with a close amount.
@@ -25,18 +29,165 @@ class SimilarExpenseDuplicateReportService
 
     public function report(int $bizId): array
     {
+        [$rows] = $this->fetchRows($bizId, lock: false);
+        return self::build($rows);
+    }
+
+    /**
+     * Soft-delete only the ticked imported rows.
+     *
+     * Selected references are revalidated inside the transaction against
+     * the CURRENT similar-pair set: a reference that is active but no
+     * longer (or never was) a similar-duplicate imported row aborts the
+     * whole removal and changes nothing. References already soft-deleted
+     * (e.g. a double submit) are an idempotent no-op. Originals are
+     * never deleted.
+     */
+    public function removeSelected(int $bizId, int $userId, array $selectedReferences, ?string $ip = null): array
+    {
+        $selected = self::normalizeReferences($selectedReferences);
+        if ($selected === []) {
+            throw new RuntimeException('Tick at least one duplicate to remove. Nothing was changed.');
+        }
+
+        return DB::transaction(function () use ($bizId, $userId, $selected, $ip) {
+            // Serialize with other data-tools writes for this business.
+            DB::table('businesses')->where('id', $bizId)->lockForUpdate()->first();
+
+            [$rows, $models] = $this->fetchRows($bizId, lock: true);
+            $report = self::build($rows);
+            $pairsByRef = [];
+            foreach ($report['pairs'] as $pair) {
+                $pairsByRef[trim((string) $pair['imported']['reference'])] = $pair;
+            }
+
+            $toRemove = [];
+            $alreadyRemoved = [];
+            foreach ($selected as $ref) {
+                if (isset($pairsByRef[$ref])) {
+                    $toRemove[] = $pairsByRef[$ref];
+                    continue;
+                }
+                $trashed = Transaction::onlyTrashed()
+                    ->where('business_id', $bizId)
+                    ->where('type', 'expense')
+                    ->where('reference', $ref)
+                    ->exists();
+                if ($trashed) {
+                    $alreadyRemoved[] = $ref;
+                    continue;
+                }
+                throw new RuntimeException(
+                    'Selected duplicate ' . $ref . ' is not in the current similar-duplicate list. '
+                    . 'Nothing was changed; preview again and tick from the fresh list.'
+                );
+            }
+
+            $removedIds = [];
+            $removedTotal = 0.0;
+            foreach ($toRemove as $pair) {
+                $model = $models[$pair['imported']['id']] ?? null;
+                if ($model === null || trim((string) $model->reference) !== trim((string) $pair['imported']['reference'])) {
+                    throw new RuntimeException('Selected duplicate changed during removal. Nothing was changed; preview again.');
+                }
+                // Soft-delete the ticked imported copy only; original stays.
+                $model->delete();
+                $removedIds[] = $model->id;
+                $removedTotal = round($removedTotal + (float) $pair['imported']['amount'], 2);
+            }
+
+            $result = [
+                'removed_count' => count($toRemove),
+                'removed_total' => $removedTotal,
+                'removed_ids' => $removedIds,
+                'removed_references' => array_map(fn ($p) => $p['imported']['reference'], $toRemove),
+                'kept_original_references' => array_map(fn ($p) => $p['original']['reference'] ?? null, $toRemove),
+                'already_removed_count' => count($alreadyRemoved),
+                'already_removed_references' => $alreadyRemoved,
+                'pairs' => $toRemove,
+            ];
+
+            ActivityLog::create([
+                'business_id' => $bizId,
+                'user_id' => $userId,
+                'action' => 'expense_similar_duplicates_selected_removed',
+                'model_type' => 'Transaction',
+                'model_id' => null,
+                'old_values' => ['pairs' => $toRemove],
+                'new_values' => [
+                    'removed_count' => $result['removed_count'],
+                    'removed_total' => $removedTotal,
+                    'removed_ids' => $removedIds,
+                    'removed_references' => $result['removed_references'],
+                    'kept_original_references' => $result['kept_original_references'],
+                    'already_removed_references' => $alreadyRemoved,
+                ],
+                'ip_address' => $ip,
+            ]);
+
+            return $result;
+        });
+    }
+
+    /**
+     * Pure selection validation (unit-testable): return the pairs whose
+     * imported reference was ticked, or throw if any ticked reference is
+     * not in the current pair set. Duplicate ticks count once.
+     */
+    public static function selectPairs(array $report, array $selectedReferences): array
+    {
+        $selected = self::normalizeReferences($selectedReferences);
+        $pairsByRef = [];
+        foreach ($report['pairs'] ?? [] as $pair) {
+            $pairsByRef[trim((string) $pair['imported']['reference'])] = $pair;
+        }
+        $pairs = [];
+        foreach ($selected as $ref) {
+            if (!isset($pairsByRef[$ref])) {
+                throw new RuntimeException(
+                    'Selected duplicate ' . $ref . ' is not in the current similar-duplicate list.'
+                );
+            }
+            $pairs[] = $pairsByRef[$ref];
+        }
+        return $pairs;
+    }
+
+    /** @return string[] trimmed, de-duplicated, non-empty references */
+    public static function normalizeReferences(array $references): array
+    {
+        $out = [];
+        foreach ($references as $ref) {
+            $ref = trim((string) $ref);
+            if ($ref !== '' && !in_array($ref, $out, true)) {
+                $out[] = $ref;
+            }
+        }
+        return $out;
+    }
+
+    /** @return array{0: array, 1: array<int, Transaction>} rows + models keyed by id */
+    private function fetchRows(int $bizId, bool $lock): array
+    {
         $employeeTxnIds = Schema::hasTable('employee_payments')
             ? DB::table('employee_payments')->where('business_id', $bizId)
                 ->whereNotNull('transaction_id')->pluck('transaction_id')->flip()
             : collect();
 
-        $rows = Transaction::where('business_id', $bizId)
+        $q = Transaction::where('business_id', $bizId)
             ->where('type', 'expense')
             ->whereBetween('transaction_date', [self::PERIOD_FROM, self::PERIOD_TO])
             ->with('category')
-            ->orderBy('transaction_date')->orderBy('id')
-            ->get()
-            ->map(fn ($t) => [
+            ->orderBy('transaction_date')->orderBy('id');
+        if ($lock) {
+            $q->lockForUpdate();
+        }
+
+        $rows = [];
+        $models = [];
+        foreach ($q->get() as $t) {
+            $models[$t->id] = $t;
+            $rows[] = [
                 'id' => $t->id,
                 'date' => $t->transaction_date->toDateString(),
                 'title' => $t->title,
@@ -45,9 +196,9 @@ class SimilarExpenseDuplicateReportService
                 'order_id' => $t->order_id,
                 'category' => $t->category?->name ?? 'Uncategorized',
                 'employee_linked' => $employeeTxnIds->has($t->id),
-            ])->all();
-
-        return self::build($rows);
+            ];
+        }
+        return [$rows, $models];
     }
 
     /**

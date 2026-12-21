@@ -353,6 +353,7 @@ Route::middleware(['auth', 'business'])->group(function () {
             Route::post('/data-tools/expense-duplicates/apply', [\App\Http\Controllers\DataToolsController::class, 'duplicateApply'])->name('data-tools.duplicates.apply');
             Route::post('/data-tools/similar-duplicates/preview', [\App\Http\Controllers\DataToolsController::class, 'similarPreview'])->name('data-tools.similar.preview');
             Route::post('/data-tools/similar-duplicates/download', [\App\Http\Controllers\DataToolsController::class, 'similarDownload'])->name('data-tools.similar.download');
+            Route::post('/data-tools/similar-duplicates/remove', [\App\Http\Controllers\DataToolsController::class, 'similarRemove'])->name('data-tools.similar.remove');
             Route::post('/automation', [\App\Http\Controllers\AutomationSettingsController::class, 'update'])->name('automation.update');
             Route::post('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'rotate'])->name('automation.token');
             Route::delete('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'revoke'])->name('automation.revoke');

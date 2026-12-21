@@ -70,4 +70,19 @@ class DataToolsController extends Controller {
    'Content-Disposition'=>'attachment; filename="leen-similar-expense-duplicates-2026-06-to-2026-12.csv"',
   ]);
  }
+ public function similarRemove(Request $request,SimilarExpenseDuplicateReportService $svc){
+  $request->validate(['confirmed'=>'accepted','selected'=>'required|array|min:1','selected.*'=>'required|string|max:191']);
+  try{
+   $r=$svc->removeSelected(auth()->user()->business_id,auth()->id(),$request->input('selected',[]),$request->ip());
+  }catch(\RuntimeException $e){
+   return redirect()->route('settings.data-tools')->with('error',$e->getMessage());
+  }
+  $msg=$r['removed_count']===0
+   ? 'Ticked duplicate(s) were already removed; nothing was changed.'
+   : 'Removed '.$r['removed_count'].' ticked imported duplicate row(s) (৳'.number_format($r['removed_total'],2).'); protected/linked originals kept.';
+  if($r['already_removed_count']>0 && $r['removed_count']>0){
+   $msg.=' '.$r['already_removed_count'].' ticked row(s) were already removed.';
+  }
+  return redirect()->route('settings.data-tools')->with('success',$msg);
+ }
 }

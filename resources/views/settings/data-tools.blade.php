@@ -38,8 +38,8 @@
   </div>
 
   <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 md:col-span-2">
-   <h3 class="font-semibold mb-2">Similar expense duplicates by month (read-only)</h3>
-   <p class="text-sm text-gray-500 mb-4">June–December 2026: imported CSV rows beside protected/linked originals kept during replacement. <strong>Exact</strong> = same date and exact amount. <strong>Near</strong> = same date with amount difference up to ৳100, or similar normalized title with a close amount. Grouped by month with a downloadable CSV. This report never deletes or changes anything.</p>
+   <h3 class="font-semibold mb-2">Similar expense duplicates by month</h3>
+   <p class="text-sm text-gray-500 mb-4">June–December 2026: imported CSV rows beside protected/linked originals kept during replacement. <strong>Exact</strong> = same date and exact amount. <strong>Near</strong> = same date with amount difference up to ৳100, or similar normalized title with a close amount. Grouped by month with a downloadable CSV. Preview/download never change data; after preview, tick the duplicates to remove and only those imported copies are soft-deleted — originals are always kept.</p>
    <form method="POST" action="{{ route('settings.data-tools.similar.preview') }}">@csrf
     <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview similar duplicates by month</button>
     <button formaction="{{ route('settings.data-tools.similar.download') }}" class="px-4 py-2 bg-white border border-primary-600 text-primary-700 rounded-lg text-sm">Download similar duplicates CSV</button>
@@ -49,15 +49,40 @@
  @if($similar ?? null)
  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-4">
   <h3 class="font-semibold">Similar expense duplicates — {{ $similar['count'] }} pair(s) / ৳{{ number_format($similar['total'],2) }} (exact {{ $similar['exact_count'] }} / ৳{{ number_format($similar['exact_total'],2) }}, near {{ $similar['near_count'] }} / ৳{{ number_format($similar['near_total'],2) }})</h3>
-  <p class="text-sm text-gray-500">Read-only list for review. Imported amount is used for totals. Nothing was deleted or changed.</p>
+  <p class="text-sm text-gray-500">Tick the duplicate imported rows to remove. Imported amount is used for totals. Nothing is deleted until you confirm and press Remove ticked duplicates; protected/linked originals are always kept.</p>
   <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Month</th><th>Exact pairs</th><th>Exact total</th><th>Near pairs</th><th>Near total</th><th>All pairs</th><th>All total</th></tr></thead><tbody>
    @foreach($similar['by_month'] as $m)<tr class="border-b"><td class="py-2">{{ $m['month_name'] }}</td><td>{{ $m['exact_count'] }}</td><td>৳{{ number_format($m['exact_total'],2) }}</td><td>{{ $m['near_count'] }}</td><td>৳{{ number_format($m['near_total'],2) }}</td><td>{{ $m['count'] }}</td><td>৳{{ number_format($m['total'],2) }}</td></tr>@endforeach
   </tbody></table></div>
   @if($similar['count']===0)<p class="text-sm text-gray-500">No similar expense duplicates found.</p>
   @else
-  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Month</th><th>Type</th><th>Date</th><th>Imported CSV row</th><th>Imported category / amount</th><th>Protected/linked original</th><th>Original category / amount</th><th>Reason</th></tr></thead><tbody>
-   @foreach($similar['pairs'] as $pair)<tr class="border-b align-top"><td class="py-2">{{ $pair['month'] }}</td><td>{{ $pair['match_type'] }}</td><td>{{ $pair['imported']['date'] }}</td><td>{{ $pair['imported']['title'] }} <span class="text-gray-400">({{ $pair['imported']['reference'] }})</span></td><td>{{ $pair['imported']['category'] }} / ৳{{ number_format($pair['imported']['amount'],2) }}</td><td>{{ $pair['original']['title'] }} <span class="text-gray-400">({{ $pair['original']['reference'] }})</span></td><td>{{ $pair['original']['category'] }} / ৳{{ number_format($pair['original']['amount'],2) }}</td><td>{{ $pair['reason'] }}</td></tr>@endforeach
-  </tbody></table></div>
+  <form method="POST" action="{{ route('settings.data-tools.similar.remove') }}">@csrf
+   <div class="flex flex-wrap items-center gap-2 mb-3">
+    <button type="button" onclick="similarSelect('exact')" class="px-3 py-1.5 bg-white border rounded-lg text-sm">Select exact</button>
+    <button type="button" onclick="similarSelect('all')" class="px-3 py-1.5 bg-white border rounded-lg text-sm">Select all</button>
+    <button type="button" onclick="similarSelect('none')" class="px-3 py-1.5 bg-white border rounded-lg text-sm">Select none</button>
+    <span id="similar-selected-summary" class="text-sm font-medium">Selected: 0 row(s) / ৳0.00</span>
+   </div>
+   <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Tick</th><th>Month</th><th>Type</th><th>Date</th><th>Imported CSV row (will remove if ticked)</th><th>Imported category / amount</th><th>Protected/linked original (kept)</th><th>Original category / amount</th><th>Reason</th></tr></thead><tbody>
+    @foreach($similar['pairs'] as $pair)<tr class="border-b align-top"><td class="py-2"><input type="checkbox" class="similar-duplicate-checkbox" name="selected[]" value="{{ $pair['imported']['reference'] }}" data-match-type="{{ $pair['match_type'] }}" data-amount="{{ number_format($pair['imported']['amount'],2,'.','') }}" onchange="similarUpdateSelected()" aria-label="Tick duplicate {{ $pair['imported']['title'] }} {{ $pair['imported']['reference'] }}"></td><td class="py-2">{{ $pair['month'] }}</td><td>{{ $pair['match_type'] }}</td><td>{{ $pair['imported']['date'] }}</td><td>{{ $pair['imported']['title'] }} <span class="text-gray-400">({{ $pair['imported']['reference'] }})</span></td><td>{{ $pair['imported']['category'] }} / ৳{{ number_format($pair['imported']['amount'],2) }}</td><td>{{ $pair['original']['title'] }} <span class="text-gray-400">({{ $pair['original']['reference'] }})</span></td><td>{{ $pair['original']['category'] }} / ৳{{ number_format($pair['original']['amount'],2) }}</td><td>{{ $pair['reason'] }}</td></tr>@endforeach
+   </tbody></table></div>
+   <label class="flex gap-2 text-sm mt-4 mb-3"><input type="checkbox" id="similar-remove-confirm" name="confirmed" value="1" onchange="similarUpdateSelected()"> Confirm: remove only the ticked imported duplicate rows above (protected/linked originals kept)</label>
+   <button id="similar-remove-btn" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Remove ticked duplicates</button>
+  </form>
+  <script>
+   function similarUpdateSelected(){
+    var boxes=document.querySelectorAll('.similar-duplicate-checkbox'),count=0,total=0;
+    boxes.forEach(function(b){if(b.checked){count++;total+=parseFloat(b.dataset.amount||'0');}});
+    document.getElementById('similar-selected-summary').textContent='Selected: '+count+' row(s) / ৳'+total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+    document.getElementById('similar-remove-btn').disabled=!(count>0&&document.getElementById('similar-remove-confirm').checked);
+   }
+   function similarSelect(mode){
+    document.querySelectorAll('.similar-duplicate-checkbox').forEach(function(b){
+     b.checked=(mode==='all')||(mode==='exact'&&b.dataset.matchType==='exact');
+    });
+    similarUpdateSelected();
+   }
+   similarUpdateSelected();
+  </script>
   @endif
  </div>
  @endif

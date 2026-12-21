@@ -210,4 +210,19 @@ class DataToolsTest extends TestCase {
   $this->assertStringContainsString('2026-06,exact,2026-06-27,Button',$csv);
   $this->assertStringContainsString("'=Pasting",$csv);
  }
+ public function test_similar_duplicate_tick_selection_validation(): void {
+  $report=['pairs'=>[
+   ['match_type'=>'exact','imported'=>['reference'=>'CSVEXP-20261221-101-abc','amount'=>3500]],
+   ['match_type'=>'near','imported'=>['reference'=>'CSVEXP-20261221-102-abc','amount'=>45465]],
+  ]];
+  // Ticked refs select only those pairs; duplicate ticks count once.
+  $selected=SimilarExpenseDuplicateReportService::selectPairs($report,['CSVEXP-20261221-102-abc','CSVEXP-20261221-102-abc',' ']);
+  $this->assertCount(1,$selected);
+  $this->assertSame('near',$selected[0]['match_type']);
+  $this->assertCount(2,SimilarExpenseDuplicateReportService::selectPairs($report,['CSVEXP-20261221-101-abc','CSVEXP-20261221-102-abc']));
+  $this->assertSame([],SimilarExpenseDuplicateReportService::selectPairs($report,[]));
+  // A ticked reference outside the current pair set is rejected.
+  $this->expectException(\RuntimeException::class);
+  SimilarExpenseDuplicateReportService::selectPairs($report,['CSVEXP-20261221-999-nope']);
+ }
 }
