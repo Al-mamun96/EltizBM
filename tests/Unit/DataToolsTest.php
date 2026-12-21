@@ -1,6 +1,7 @@
 <?php
 namespace Tests\Unit;
 use App\Services\BusinessBackupService;
+use App\Services\ExpenseCategoryConversionService;
 use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
@@ -224,5 +225,48 @@ class DataToolsTest extends TestCase {
   // A ticked reference outside the current pair set is rejected.
   $this->expectException(\RuntimeException::class);
   SimilarExpenseDuplicateReportService::selectPairs($report,['CSVEXP-20261221-999-nope']);
+ }
+
+ public function test_expense_category_conversion_plan(): void {
+  $row=fn($id,$cat,$amount,$ref=null,$catId=null)=>['id'=>$id,'category'=>$cat,'category_id'=>$catId,'amount'=>$amount,'reference'=>$ref];
+  $rows=[
+   $row(1,'Fabric / Kapor',100), $row(2,'Fabrics',50), $row(3,'Accessory (Zipper, Button...)',10),
+   $row(4,'Materials',20), $row(5,'Partial Production',30), $row(6,'Marketing',40),
+   $row(7,'Mechanichal',60), $row(8,'Utility',70),
+   $row(9,'Logistics / Delivery',80), $row(10,'Transport',90), $row(11,'Packaging (Board, Poly...)',5),
+   $row(12,null,15), $row(13,'Uncategorized',25), $row(14,'Other',35),
+   $row(15,'Showroom Expense',100,null,90), $row(16,'Rent',200), $row(17,'Other Expense',300),
+   // Salary stays separate: by category and by EMPPAY reference alike.
+   $row(18,'Salary & Wages',1000,'EMPPAY-9'), $row(19,'Materials',500,'EMPPAY-9'),
+   // Internal transfer leg (null category) is never recategorised.
+   $row(20,null,700,'TRANSFER-123'),
+   $row(21,'Mystery',999),
+  ];
+  $cats=[['id'=>90,'name'=>'Showroom Expense']];
+  $plan=ExpenseCategoryConversionService::build($rows,$cats);
+  $g=array_column($plan['groups'],null,'target');
+  $this->assertSame(250.0,$g['Materials & Marketing']['total']);
+  $this->assertSame(130.0,$g['Mechanical & Utility']['total']);
+  $this->assertSame(250.0,$g['Transport/Logistic & Other']['total']);
+  $this->assertSame(600.0,$g['Showroom Expense']['total']);
+  // Existing Showroom row already in target; everything else converts.
+  $this->assertSame(1,$plan['already_count']); $this->assertSame(100.0,$plan['already_total']);
+  $this->assertSame(16,$plan['to_convert_count']);
+  $this->assertSame(2,$plan['salary_count']); $this->assertSame(1500.0,$plan['salary_total']);
+  $this->assertSame(1,$plan['transfer_count']);
+  $this->assertSame(1,$plan['unmapped_count']);
+  $this->assertSame('Mystery',$plan['unmapped'][0]['category']);
+  // Idempotent: rows already in the four target categories convert 0.
+  $done=[
+   $row(1,'Materials & Marketing',250,null,91), $row(2,'Mechanical & Utility',130,null,92),
+   $row(3,'Transport/Logistic & Other',250,null,93), $row(4,'Showroom Expense',600,null,90),
+   $row(5,'Salary & Wages',1500,'EMPPAY-9'),
+  ];
+  $cats2=[['id'=>90,'name'=>'Showroom Expense'],['id'=>91,'name'=>'Materials & Marketing'],
+   ['id'=>92,'name'=>'Mechanical & Utility'],['id'=>93,'name'=>'Transport/Logistic & Other']];
+  $rerun=ExpenseCategoryConversionService::build($done,$cats2);
+  $this->assertSame(0,$rerun['to_convert_count']);
+  $this->assertSame(4,$rerun['already_count']);
+  $this->assertSame(0,$rerun['unmapped_count']);
  }
 }

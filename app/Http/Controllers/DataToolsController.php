@@ -1,13 +1,14 @@
 <?php
 namespace App\Http\Controllers;
 use App\Services\BusinessBackupService;
+use App\Services\ExpenseCategoryConversionService;
 use App\Services\ExpenseDuplicateCleanupService;
 use App\Services\ExpenseReplacementApplyService;
 use App\Services\ExpenseReplacementPreviewService;
 use App\Services\SimilarExpenseDuplicateReportService;
 use Illuminate\Http\Request;
 class DataToolsController extends Controller {
- public function index(){return view('settings.data-tools',['report'=>null,'duplicates'=>null,'similar'=>null]);}
+ public function index(){return view('settings.data-tools',['report'=>null,'duplicates'=>null,'similar'=>null,'conversion'=>null]);}
  public function backup(Request $request,BusinessBackupService $svc){
   $request->validate(['confirmed'=>'accepted']);
   $biz=auth()->user()->business; $path=$svc->create($biz->id,$biz->name);
@@ -83,6 +84,22 @@ class DataToolsController extends Controller {
   if($r['already_removed_count']>0 && $r['removed_count']>0){
    $msg.=' '.$r['already_removed_count'].' ticked row(s) were already removed.';
   }
+  return redirect()->route('settings.data-tools')->with('success',$msg);
+ }
+ public function conversionPreview(ExpenseCategoryConversionService $svc){
+  $conversion=$svc->preview(auth()->user()->business_id);
+  return view('settings.data-tools',['report'=>null,'duplicates'=>null,'similar'=>null,'conversion'=>$conversion]);
+ }
+ public function conversionApply(Request $request,ExpenseCategoryConversionService $svc){
+  $request->validate(['confirmed'=>'accepted']);
+  try{
+   $r=$svc->apply(auth()->user()->business_id,auth()->id(),$request->ip());
+  }catch(\RuntimeException $e){
+   return redirect()->route('settings.data-tools')->with('error',$e->getMessage());
+  }
+  $parts=array_map(fn($g)=>$g['target'].' '.$g['count'].' / ৳'.number_format($g['total'],2),$r['groups']);
+  $msg='Expense categories converted: '.$r['converted_count'].' row(s) (৳'.number_format($r['converted_total'],2).') moved into 4 categories — '
+   .implode('; ',$parts).'. Salary & Wages '.$r['salary_count'].' row(s) (৳'.number_format($r['salary_total'],2).') untouched. Old categories kept.';
   return redirect()->route('settings.data-tools')->with('success',$msg);
  }
 }

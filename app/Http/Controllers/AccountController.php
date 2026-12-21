@@ -7,6 +7,7 @@ use App\Models\Attendance;
 use Illuminate\Http\Request;
 use Carbon\Carbon;
 use App\Support\TransactionLinkWarnings;
+use App\Services\ExpenseCategoryConversionService;
 
 class AccountController extends Controller
 {
@@ -60,7 +61,7 @@ class AccountController extends Controller
         if ($month = $request->month) { [$y,$m] = explode('-',$month); $query->whereYear('transaction_date',$y)->whereMonth('transaction_date',$m); }
         if ($cat = $request->category) $query->where('category_id',$cat);
         $transactions = $query->paginate(20);
-        $categories   = AccountCategory::where('business_id',$bizId)->where('type','expense')->get();
+        $categories   = ExpenseCategoryConversionService::dropdownCategories($bizId);
         $totalAmount  = Transaction::where('business_id',$bizId)->where('type','expense')->notInternalTransfer()->sum('amount');
         return view('accounts.expenses', compact('transactions','categories','totalAmount'));
     }
@@ -127,8 +128,7 @@ class AccountController extends Controller
         abort_unless(auth()->user()->isAdmin(), 403);
         abort_if($transaction->business_id !== auth()->user()->business_id, 403);
         abort_unless($transaction->type === 'expense', 404);
-        $categories = AccountCategory::where('business_id', auth()->user()->business_id)
-            ->where('type', 'expense')->orderBy('name')->get();
+        $categories = ExpenseCategoryConversionService::dropdownCategories(auth()->user()->business_id);
         $linkedWarnings = TransactionLinkWarnings::forTransaction($transaction);
         $returnTo = $this->safeReturnTo($request->input('return_to'));
         return view('accounts.edit-transaction', compact('transaction', 'categories', 'linkedWarnings', 'returnTo'));

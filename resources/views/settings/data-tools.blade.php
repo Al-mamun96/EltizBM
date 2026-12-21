@@ -45,7 +45,26 @@
     <button formaction="{{ route('settings.data-tools.similar.download') }}" class="px-4 py-2 bg-white border border-primary-600 text-primary-700 rounded-lg text-sm">Download similar duplicates CSV</button>
    </form>
   </div>
+  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 md:col-span-2">
+   <h3 class="font-semibold mb-2">Convert expense categories to 4 categories</h3>
+   <p class="text-sm text-gray-500 mb-4">Approved mapping for all active expense rows: <strong>Materials &amp; Marketing</strong> &larr; Fabric/Kapor, Fabrics, Accessory, Materials, Partial Production, Marketing; <strong>Mechanical &amp; Utility</strong> &larr; Mechanichal, Utility; <strong>Transport/Logistic &amp; Other</strong> &larr; Logistics/Delivery, Transport, Packaging, Uncategorized, Other; <strong>Showroom Expense</strong> &larr; Showroom Expense, Rent, Other Expense. <strong>Salary &amp; Wages stays separate and untouched</strong>; internal transfers are never recategorised. Preview never changes data. Apply updates only each row's category in one atomic transaction — titles, amounts, dates and notes stay as they are, old categories are kept (emptied ones just leave the expense dropdown), and the original category of every converted row is recorded in the audit log. Re-running converts nothing twice.</p>
+   <form method="POST" action="{{ route('settings.data-tools.conversion.preview') }}">@csrf
+    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview category conversion</button>
+    <label class="flex gap-2 text-sm mt-4 mb-3"><input type="checkbox" id="conversion-apply-confirm" name="confirmed" value="1" onchange="document.getElementById('conversion-apply-btn').disabled=!this.checked"> Confirm: convert expense categories into the 4 categories above (Salary &amp; Wages untouched)</label>
+    <button id="conversion-apply-btn" formaction="{{ route('settings.data-tools.conversion.apply') }}" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Apply category conversion</button>
+   </form>
+  </div>
  </div>
+ @if($conversion ?? null)
+ <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-4">
+  <h3 class="font-semibold">Category conversion preview — {{ $conversion['to_convert_count'] }} row(s) / ৳{{ number_format($conversion['to_convert_total'],2) }} to convert</h3>
+  <p class="text-sm text-gray-500">Already in target category: {{ $conversion['already_count'] }} / ৳{{ number_format($conversion['already_total'],2) }}. Salary &amp; Wages untouched: {{ $conversion['salary_count'] }} / ৳{{ number_format($conversion['salary_total'],2) }}. Internal transfers untouched: {{ $conversion['transfer_count'] }} / ৳{{ number_format($conversion['transfer_total'],2) }}. Preview only — nothing has changed yet.</p>
+  @if($conversion['unmapped_count']>0)<div class="p-3 bg-amber-50 text-amber-800 rounded-lg text-sm">Unmapped categories (apply will abort until these are mapped): @foreach($conversion['unmapped'] as $u){{ $u['category'] }} {{ $u['count'] }} / ৳{{ number_format($u['total'],2) }}@if(!$loop->last); @endif @endforeach</div>@endif
+  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">New category</th><th>Rows</th><th>Total</th><th>To convert</th><th>From (original category: rows / total)</th></tr></thead><tbody>
+   @foreach($conversion['groups'] as $g)<tr class="border-b align-top"><td class="py-2 font-medium">{{ $g['target'] }}</td><td>{{ $g['count'] }}</td><td>৳{{ number_format($g['total'],2) }}</td><td>{{ $g['to_convert_count'] }} / ৳{{ number_format($g['to_convert_total'],2) }}</td><td>@forelse($g['sources'] as $src){{ $src['category'] }}: {{ $src['count'] }} / ৳{{ number_format($src['total'],2) }}@if(!$loop->last)<br>@endif @empty — @endforelse</td></tr>@endforeach
+  </tbody></table></div>
+ </div>
+ @endif
  @if($similar ?? null)
  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-4">
   <h3 class="font-semibold">Similar expense duplicates — {{ $similar['count'] }} pair(s) / ৳{{ number_format($similar['total'],2) }} (exact {{ $similar['exact_count'] }} / ৳{{ number_format($similar['exact_total'],2) }}, near {{ $similar['near_count'] }} / ৳{{ number_format($similar['near_total'],2) }})</h3>
