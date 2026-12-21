@@ -156,9 +156,10 @@ $presets = [
 {{-- Category Drill-down (expanded transaction detail) --}}
 <div class="space-y-3">
     @foreach($breakdown as $i => $e)
-    @php $catTransactions = $transactions->get($e->category_id, collect()); @endphp
+    @php $catTransactions = $transactions->get($e->category_id, collect()); $catKey = $e->category_id ? (string) $e->category_id : 'uncategorized'; @endphp
     <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 overflow-hidden"
-         x-data="{ open: false }">
+         data-expense-category-key="{{ $catKey }}"
+         x-data="{ open: !!(window.__expenseEditRestore && window.__expenseEditRestore.path === location.pathname + location.search && String(window.__expenseEditRestore.category) === '{{ $catKey }}') }">
         {{-- Category header row --}}
         <button type="button" @click="open = !open"
                 class="w-full flex items-center gap-3 px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-slate-700/30 transition-colors text-left">
@@ -215,11 +216,11 @@ $presets = [
                 </div>
                 <div class="col-span-1 text-right">
                     @if(auth()->user()->isAdmin())
-                    <a href="{{ route('accounts.transactions.edit', ['transaction' => $txn->id, 'return_to' => '/reports/expense-category?from='.$from.'&to='.$to]) }}"
+                    <button type="button" data-expense-edit-id="{{ $txn->id }}" onclick="openExpenseEdit({{ $txn->id }}, this)"
                        class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-700 rounded-lg hover:bg-primary-50 dark:hover:bg-primary-900/20" title="Edit expense">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                         Edit
-                    </a>
+                    </button>
                     @endif
                 </div>
             </div>
@@ -256,6 +257,10 @@ $presets = [
         <p class="text-2xl font-black text-red-700 dark:text-red-400">৳{{ number_format($grandTotal) }}</p>
     </div>
 </div>
+
+@if(auth()->user()->isAdmin())
+@include('accounts.partials.edit-expense-modal', ['expenseEditTransactions' => $transactions->flatten(1), 'categories' => $categories])
+@endif
 
 @else
 <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 py-16 text-center">

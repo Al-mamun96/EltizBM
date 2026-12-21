@@ -20,10 +20,19 @@ class TransactionEditTest extends TestCase
         $this->txn = Transaction::create(['business_id'=>$b->id,'category_id'=>$this->cat->id,'created_by'=>$this->owner->id,'type'=>'expense','title'=>'Old','amount'=>100,'payment_method'=>'cash','reference'=>'MAT-9','transaction_date'=>'2026-07-01']);
         $this->actingAs($this->owner);
     }
-    public function test_report_row_has_edit_and_form_warns_linked(): void
+    public function test_report_row_opens_same_page_edit_modal_and_direct_form_still_warns_linked(): void
     {
         $this->get(route('reports.expense-category',['from'=>'2026-07-01','to'=>'2026-07-31']))
-            ->assertOk()->assertSee(route('accounts.transactions.edit',['transaction'=>$this->txn->id,'return_to'=>'/reports/expense-category?from=2026-07-01&to=2026-07-31']), false);
+            ->assertOk()
+            ->assertSee('data-expense-edit-id="'.$this->txn->id.'"', false)
+            ->assertSee('onclick="openExpenseEdit('.$this->txn->id.', this)"', false)
+            ->assertSee('id="expenseEditModal"', false)
+            ->assertSee('id="expenseEditForm"', false)
+            ->assertSee('material purchase')
+            ->assertDontSee(route('accounts.transactions.edit',['transaction'=>$this->txn->id,'return_to'=>'/reports/expense-category?from=2026-07-01&to=2026-07-31']), false);
+        $this->get(route('accounts.expenses'))
+            ->assertOk()->assertSee('id="expenseEditModal"', false)
+            ->assertSee('data-expense-edit-id="'.$this->txn->id.'"', false);
         $this->get(route('accounts.transactions.edit',['transaction'=>$this->txn->id,'return_to'=>'/reports/expense-category?from=2026-07-01&to=2026-07-31']))
             ->assertOk()->assertSee('Linked record warning')->assertSee('material purchase')->assertSee('name="reference"', false);
     }
@@ -41,6 +50,20 @@ class TransactionEditTest extends TestCase
         $this->assertSame('Old', $log->old_values['title']);
         $this->assertSame('New', $log->new_values['title']);
     }
+    public function test_ajax_update_returns_json_and_validation_errors(): void
+    {
+        $this->putJson(route('accounts.transactions.update',$this->txn),[
+            'title'=>'Ajax New','category_id'=>$this->cat->id,'amount'=>110,'transaction_date'=>'2026-07-03',
+            'payment_method'=>'cash','reference'=>'MAT-9','notes'=>'ajax',
+        ])->assertOk()->assertJsonPath('message','Expense updated.')
+          ->assertJsonPath('transaction.id',$this->txn->id);
+        $this->assertDatabaseHas('transactions',['id'=>$this->txn->id,'title'=>'Ajax New','amount'=>110]);
+
+        $this->putJson(route('accounts.transactions.update',$this->txn),[
+            'title'=>'','category_id'=>999999,'amount'=>0,'transaction_date'=>'bad','payment_method'=>'cash',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['title','category_id','amount','transaction_date']);
+    }
+
     public function test_validation_and_scope(): void
     {
         $incomeCat = AccountCategory::create(['business_id'=>$this->owner->business_id,'name'=>'Sales','type'=>'income']);

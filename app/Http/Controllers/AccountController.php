@@ -6,6 +6,7 @@ use App\Models\Employee;
 use App\Models\Attendance;
 use Illuminate\Http\Request;
 use Carbon\Carbon;
+use App\Support\TransactionLinkWarnings;
 
 class AccountController extends Controller
 {
@@ -128,7 +129,7 @@ class AccountController extends Controller
         abort_unless($transaction->type === 'expense', 404);
         $categories = AccountCategory::where('business_id', auth()->user()->business_id)
             ->where('type', 'expense')->orderBy('name')->get();
-        $linkedWarnings = $this->transactionLinkWarnings($transaction);
+        $linkedWarnings = TransactionLinkWarnings::forTransaction($transaction);
         $returnTo = $this->safeReturnTo($request->input('return_to'));
         return view('accounts.edit-transaction', compact('transaction', 'categories', 'linkedWarnings', 'returnTo'));
     }
@@ -161,25 +162,22 @@ class AccountController extends Controller
             'notes' => filled($validated['notes'] ?? null) ? trim($validated['notes']) : null,
             'transaction_date' => $validated['transaction_date'],
         ];
-        $linkedWarnings = $this->transactionLinkWarnings($transaction);
+        $linkedWarnings = TransactionLinkWarnings::forTransaction($transaction);
         // Deliberately update ONLY this transaction. Linked salary/order/material/
         // courier records are not altered; the edit form warns they may desync.
         $transaction->update($new);
         $this->logActivity('updated', $transaction, $old, $new + ['linked_warnings' => $linkedWarnings]);
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => 'Expense updated.',
+                'transaction' => [
+                    'id' => $transaction->id,
+                    'category_id' => $transaction->category_id,
+                ],
+            ]);
+        }
         $returnTo = $this->safeReturnTo($validated['return_to'] ?? null);
         return redirect($returnTo ?: route('accounts.expenses'))->with('success', 'Expense updated.');
-    }
-
-    private function transactionLinkWarnings(Transaction $transaction): array
-    {
-        $warnings = [];
-        $ref = (string) $transaction->reference;
-        if ($transaction->order_id) $warnings[] = 'order';
-        if (str_starts_with($ref, 'EMPPAY-') || \App\Models\EmployeePayment::where('business_id', $transaction->business_id)->where('transaction_id', $transaction->id)->exists()) $warnings[] = 'salary/advance employee payment';
-        if (str_starts_with($ref, 'MAT-')) $warnings[] = 'material purchase';
-        if (preg_match('/^(COURIER|STEADFAST|ORDER|TAILORING)-/i', $ref) || preg_match('/courier|steadfast|delivery charge/i', $transaction->title)) $warnings[] = 'courier/order charge';
-        if (str_starts_with($ref, 'TRANSFER-')) $warnings[] = 'account transfer';
-        return array_values(array_unique($warnings));
     }
 
     private function safeReturnTo(?string $returnTo): ?string
