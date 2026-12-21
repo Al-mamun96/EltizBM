@@ -209,7 +209,8 @@ Route::middleware(['auth', 'business'])->group(function () {
         Route::get('/salary', fn() => redirect()->route('production.payroll'))->name('salary');
         Route::get('/payment-transfer',  [AccountController::class, 'paymentTransfer'])->name('payment-transfer');
         Route::post('/payment-transfer', [AccountController::class, 'storeTransfer'])->name('payment-transfer.store');
-        Route::put('/transactions/{transaction}',    [AccountController::class, 'updateTransaction'])->name('transactions.update');
+        Route::get('/transactions/{transaction}/edit', [AccountController::class, 'editTransaction'])->name('transactions.edit')->middleware('role:owner,admin');
+        Route::put('/transactions/{transaction}',    [AccountController::class, 'updateTransaction'])->name('transactions.update')->middleware('role:owner,admin');
         Route::delete('/transactions/{transaction}', [AccountController::class, 'destroyTransaction'])->name('transactions.destroy')->middleware('role:owner,admin');
     });
 

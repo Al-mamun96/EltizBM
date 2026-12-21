@@ -188,7 +188,8 @@ $presets = [
                 <div class="col-span-2">Date</div>
                 <div class="col-span-2">Method</div>
                 <div class="col-span-2">Reference</div>
-                <div class="col-span-2 text-right">Amount</div>
+                <div class="col-span-1 text-right">Amount</div>
+                <div class="col-span-1 text-right">Action</div>
             </div>
             @foreach($catTransactions as $txn)
             <div class="grid grid-cols-12 items-center px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-slate-700/20 transition-colors">
@@ -209,8 +210,17 @@ $presets = [
                 <div class="hidden sm:block col-span-2 text-xs text-gray-400 dark:text-slate-500 truncate">
                     {{ $txn->reference ?: '—' }}
                 </div>
-                <div class="col-span-4 sm:col-span-2 text-right font-bold text-red-600 dark:text-red-400 text-sm">
+                <div class="col-span-3 sm:col-span-1 text-right font-bold text-red-600 dark:text-red-400 text-sm">
                     ৳{{ number_format($txn->amount) }}
+                </div>
+                <div class="col-span-1 text-right">
+                    @if(auth()->user()->isAdmin())
+                    <a href="{{ route('accounts.transactions.edit', ['transaction' => $txn->id, 'return_to' => '/reports/expense-category?from='.$from.'&to='.$to]) }}"
+                       class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-700 rounded-lg hover:bg-primary-50 dark:hover:bg-primary-900/20" title="Edit expense">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                        Edit
+                    </a>
+                    @endif
                 </div>
             </div>
             @endforeach

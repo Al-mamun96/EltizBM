@@ -50,7 +50,7 @@
             <button type="submit" class="w-full bg-red-600 hover:bg-red-700 text-white font-medium py-2.5 text-sm rounded-lg transition-colors">Add Expense</button>
         </form>
     </div>
-    <div class="lg:col-span-2" x-data="expenseList()">
+    <div class="lg:col-span-2">
         <form method="GET" class="flex gap-2 mb-3">
             <input type="month" name="month" value="{{ request('month', now()->format('Y-m')) }}" class="text-sm px-3 py-2 border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500">
             <select name="category" class="flex-1 text-sm px-3 py-2 border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500">
@@ -72,11 +72,7 @@
                     </div>
                     <div class="flex items-center gap-2 flex-shrink-0">
                         <span class="text-sm font-bold text-red-600 dark:text-red-400">-৳{{ number_format($txn->amount) }}</span>
-                        <button type="button"
-                                @click="edit({ id: {{ $txn->id }}, title: @js($txn->title), amount: {{ (float) $txn->amount }}, category_id: '{{ $txn->category_id }}', method: '{{ $txn->payment_method }}', date: '{{ $txn->transaction_date->format('Y-m-d') }}', notes: @js($txn->notes) })"
-                                class="p-1 text-gray-300 hover:text-primary-600 opacity-0 group-hover:opacity-100 transition-all" title="Edit">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                        </button>
+                        <a href="{{ route('accounts.transactions.edit', ['transaction' => $txn->id, 'return_to' => '/accounts/expenses?'.http_build_query(request()->only(['month','category','page']))]) }}" class="p-1 text-gray-400 hover:text-primary-600" title="Edit expense"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg></a>
                         @include('accounts.partials.delete-transaction', ['txn' => $txn, 'class' => 'opacity-0 group-hover:opacity-100 transition-opacity'])
                     </div>
                 </div>
@@ -89,55 +85,6 @@
             @endif
         </div>
 
-        {{-- Edit Expense Modal --}}
-        <div x-show="show" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-             @click.self="show=false" @keydown.escape.window="show=false">
-            <div class="bg-white dark:bg-slate-800 rounded-xl w-full max-w-md p-5 shadow-xl">
-                <div class="flex items-center justify-between mb-4">
-                    <h3 class="text-sm font-semibold text-gray-900 dark:text-white">Edit Expense</h3>
-                    <button type="button" @click="show=false" class="text-gray-400 hover:text-gray-600 text-lg leading-none">&times;</button>
-                </div>
-                <form :action="actionUrl" method="POST" class="space-y-3">
-                    @csrf @method('PUT')
-                    <input type="hidden" name="notes" :value="form.notes">
-                    <div>
-                        <label class="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1.5">Title</label>
-                        <input type="text" name="title" x-model="form.title" required
-                               class="w-full px-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500">
-                    </div>
-                    <div>
-                        <label class="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1.5">Amount</label>
-                        <div class="relative"><span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">৳</span>
-                        <input type="number" name="amount" x-model="form.amount" required min="0" step="0.01"
-                               class="w-full pl-7 pr-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500"></div>
-                    </div>
-                    <div>
-                        <label class="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1.5">Category</label>
-                        <select name="category_id" x-model="form.category_id"
-                                class="w-full px-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500">
-                            <option value="">Uncategorized</option>
-                            @foreach($categories as $cat)<option value="{{ $cat->id }}">{{ $cat->name }}</option>@endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1.5">Payment Method</label>
-                        <select name="payment_method" x-model="form.method"
-                                class="w-full px-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500">
-                            @foreach(['cash','bkash','nagad','rocket','bank','card','other'] as $m)<option value="{{ $m }}">{{ ucfirst($m) }}</option>@endforeach
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1.5">Date</label>
-                        <input type="date" name="transaction_date" x-model="form.date" required
-                               class="w-full px-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500">
-                    </div>
-                    <div class="flex gap-2 pt-1">
-                        <button type="submit" class="flex-1 bg-primary-600 hover:bg-primary-700 text-white font-medium py-2.5 text-sm rounded-lg transition-colors">Save Changes</button>
-                        <button type="button" @click="show=false" class="px-4 py-2.5 text-sm border border-gray-200 dark:border-slate-600 text-gray-600 dark:text-slate-300 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-700">Cancel</button>
-                    </div>
-                </form>
-            </div>
-        </div>
     </div>
 </div>
 @push('scripts')
@@ -172,21 +119,6 @@ function quickCat(type) {
             this.$refs.select.appendChild(opt);
         }
     }
-}
-function expenseList() {
-    return {
-        show: false,
-        form: { id: null, title: '', amount: 0, category_id: '', method: 'cash', date: '', notes: '' },
-        get actionUrl() { return '{{ url('accounts/transactions') }}/' + this.form.id; },
-        edit(t) {
-            this.form = {
-                id: t.id, title: t.title, amount: t.amount,
-                category_id: t.category_id ? String(t.category_id) : '',
-                method: t.method || 'cash', date: t.date, notes: t.notes || '',
-            };
-            this.show = true;
-        },
-    };
 }
 </script>
 @endpush

@@ -152,7 +152,8 @@ class ReportController extends Controller
 
         $data = $this->rqs->getExpenseCategory($bizId, $from, $to);
 
-        return view('reports.expense-category', array_merge($data, compact('from', 'to')));
+        $categories = \App\Models\AccountCategory::where('business_id', $bizId)->where('type', 'expense')->orderBy('name')->get();
+        return view('reports.expense-category', array_merge($data, compact('from', 'to', 'categories')));
     }
 
     // =============================================

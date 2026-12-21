@@ -121,51 +121,74 @@ class AccountController extends Controller
 
         return back()->with('success', 'Transfer recorded!');
     }
+    public function editTransaction(Request $request, Transaction $transaction)
+    {
+        abort_unless(auth()->user()->isAdmin(), 403);
+        abort_if($transaction->business_id !== auth()->user()->business_id, 403);
+        abort_unless($transaction->type === 'expense', 404);
+        $categories = AccountCategory::where('business_id', auth()->user()->business_id)
+            ->where('type', 'expense')->orderBy('name')->get();
+        $linkedWarnings = $this->transactionLinkWarnings($transaction);
+        $returnTo = $this->safeReturnTo($request->input('return_to'));
+        return view('accounts.edit-transaction', compact('transaction', 'categories', 'linkedWarnings', 'returnTo'));
+    }
+
     public function updateTransaction(Request $request, Transaction $transaction)
     {
+        abort_unless(auth()->user()->isAdmin(), 403);
         abort_if($transaction->business_id !== auth()->user()->business_id, 403);
+        abort_unless($transaction->type === 'expense', 404);
         $bizId = auth()->user()->business_id;
-
-        $request->validate([
+        $validated = $request->validate([
             'title'            => 'required|string|max:255',
-            'amount'           => 'required|numeric|min:0',
+            'amount'           => 'required|numeric|min:0.01',
             'transaction_date' => 'required|date',
-            'category_id'      => ['nullable', \Illuminate\Validation\Rule::exists('account_categories', 'id')->where('business_id', $bizId)],
-            'payment_method'   => 'nullable|string|max:50',
-            'notes'            => 'nullable|string|max:500',
+            'category_id'      => ['nullable', \Illuminate\Validation\Rule::exists('account_categories', 'id')->where('business_id', $bizId)->where('type', 'expense')],
+            'payment_method'   => 'required|string|max:50',
+            'reference'        => 'nullable|string|max:255',
+            'notes'            => 'nullable|string|max:1000',
+            'return_to'        => 'nullable|string|max:1000',
         ]);
+        $fields = ['title','category_id','amount','payment_method','reference','notes','transaction_date'];
+        $old = [];
+        foreach ($fields as $f) $old[$f] = $f === 'transaction_date' ? $transaction->transaction_date?->toDateString() : $transaction->{$f};
+        $new = [
+            'title' => trim($validated['title']),
+            'category_id' => $validated['category_id'] ?: null,
+            'amount' => $validated['amount'],
+            'payment_method' => trim($validated['payment_method']),
+            'reference' => filled($validated['reference'] ?? null) ? trim($validated['reference']) : null,
+            'notes' => filled($validated['notes'] ?? null) ? trim($validated['notes']) : null,
+            'transaction_date' => $validated['transaction_date'],
+        ];
+        $linkedWarnings = $this->transactionLinkWarnings($transaction);
+        // Deliberately update ONLY this transaction. Linked salary/order/material/
+        // courier records are not altered; the edit form warns they may desync.
+        $transaction->update($new);
+        $this->logActivity('updated', $transaction, $old, $new + ['linked_warnings' => $linkedWarnings]);
+        $returnTo = $this->safeReturnTo($validated['return_to'] ?? null);
+        return redirect($returnTo ?: route('accounts.expenses'))->with('success', 'Expense updated.');
+    }
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $transaction, $bizId) {
-            $transaction->update([
-                'title'            => $request->title,
-                'amount'           => $request->amount,
-                'category_id'      => $request->category_id ?: null,
-                'payment_method'   => $request->payment_method ?: $transaction->payment_method,
-                'transaction_date' => $request->transaction_date,
-                'notes'            => $request->notes,
-            ]);
+    private function transactionLinkWarnings(Transaction $transaction): array
+    {
+        $warnings = [];
+        $ref = (string) $transaction->reference;
+        if ($transaction->order_id) $warnings[] = 'order';
+        if (str_starts_with($ref, 'EMPPAY-') || \App\Models\EmployeePayment::where('business_id', $transaction->business_id)->where('transaction_id', $transaction->id)->exists()) $warnings[] = 'salary/advance employee payment';
+        if (str_starts_with($ref, 'MAT-')) $warnings[] = 'material purchase';
+        if (preg_match('/^(COURIER|STEADFAST|ORDER|TAILORING)-/i', $ref) || preg_match('/courier|steadfast|delivery charge/i', $transaction->title)) $warnings[] = 'courier/order charge';
+        if (str_starts_with($ref, 'TRANSFER-')) $warnings[] = 'account transfer';
+        return array_values(array_unique($warnings));
+    }
 
-            // Keep linked records in sync so ledgers / materials / transfers don't drift.
-            \App\Models\EmployeePayment::where('business_id', $bizId)
-                ->where('transaction_id', $transaction->id)
-                ->update(['amount' => $request->amount, 'payment_date' => $request->transaction_date]);
-
-            if ($transaction->reference && str_starts_with($transaction->reference, 'MAT-')) {
-                \App\Models\MaterialPurchase::where('business_id', $bizId)
-                    ->where('id', (int) substr($transaction->reference, 4))
-                    ->update(['amount' => $request->amount, 'purchase_date' => $request->transaction_date]);
-            }
-
-            // A transfer has two legs sharing one reference — keep the other leg equal.
-            if ($transaction->reference && str_starts_with($transaction->reference, 'TRANSFER-')) {
-                Transaction::where('business_id', $bizId)
-                    ->where('reference', $transaction->reference)
-                    ->where('id', '!=', $transaction->id)
-                    ->update(['amount' => $request->amount, 'transaction_date' => $request->transaction_date]);
-            }
-        });
-
-        return back()->with('success', 'Transaction updated.');
+    private function safeReturnTo(?string $returnTo): ?string
+    {
+        if (!$returnTo) return null;
+        $parts = parse_url($returnTo);
+        if (!$parts || isset($parts['host']) || !isset($parts['path'])) return null;
+        if (!in_array($parts['path'], ['/reports/expense-category', '/accounts/expenses'], true)) return null;
+        return $parts['path'] . (isset($parts['query']) ? '?' . $parts['query'] : '');
     }
 
     public function destroyTransaction(Request $request, Transaction $transaction)
