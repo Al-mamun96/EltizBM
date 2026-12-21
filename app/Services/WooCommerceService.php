@@ -291,16 +291,26 @@ class WooCommerceService
                 ];
             $variationData['is_active'] = ($variant['status'] ?? 'publish') === 'publish';
             $variationData['track_stock'] = $variant['manage_stock'] ?? true;
+            // Preserve a custom local SKU (e.g. jubba W50/21 / RC W50/21);
+            // only auto-generated VAR-/WOO- SKUs refresh from Woo.
+            $isCustomSku = fn ($s) => $s && !str_starts_with($s, 'VAR-') && !str_starts_with($s, 'WOO-');
+            if ($existingVariation && $isCustomSku($existingVariation->sku)) {
+                $variationData['sku'] = $existingVariation->sku;
+            }
             if ($existingVariation) { $existingVariation->update($variationData); }
             else { Product::create($variationData); }
 
             // Also keep in product_variants for reference
+            $existingVariantRow = ProductVariant::where('product_id', $localProductId)
+                ->where('woo_variant_id', $variant['id'])->first();
             ProductVariant::updateOrCreate(
                 ['product_id' => $localProductId, 'woo_variant_id' => $variant['id']],
                 [
                     'product_id' => $localProductId,
                     'name'       => collect($variant['attributes'])->pluck('option')->implode(' / '),
-                    'sku'        => $variant['sku'] ?: 'VAR-' . $variant['id'],
+                    'sku'        => ($existingVariantRow && $isCustomSku($existingVariantRow->sku))
+                        ? $existingVariantRow->sku
+                        : ($variant['sku'] ?: 'VAR-' . $variant['id']),
                     'price'      => $vRegular,
                     'stock'      => $variant['stock_quantity'] ?? 0,
                     'attributes' => $attributes,
@@ -351,6 +361,7 @@ class WooCommerceService
                         'sale_price'     => $product->sale_price ? (string) $product->sale_price : '',
                         'status'         => $product->is_active ? 'publish' : 'private',
                     ];
+                    if ($product->sku) $payload['sku'] = $product->sku;
                     if ($product->track_stock) {
                         $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
                     }
@@ -366,6 +377,7 @@ class WooCommerceService
                         'sale_price'    => $product->sale_price ? (string) $product->sale_price : '',
                         'status'        => $product->is_active ? 'publish' : 'draft',
                     ];
+                    if ($product->sku) $payload['sku'] = $product->sku;
                     if ($product->track_stock) {
                         $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
                     }

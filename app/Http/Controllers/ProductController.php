@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use App\Support\ProductFamily;
 use App\Support\ProductSearch;
+use App\Support\JubbaSkuAssignment;
 use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
@@ -437,6 +438,33 @@ class ProductController extends Controller
             $msg .= ' ' . count($result['errors']) . ' error(s) occurred.';
         }
 
+        return redirect()->route('products.sync')->with('success', $msg);
+    }
+
+    /** Read-only preview: Al Baseet (W50/21) + Rayaan Classic (RC W50/21) SKUs. */
+    public function jubbaSkuPreview()
+    {
+        $plan = JubbaSkuAssignment::preview(auth()->user()->business_id);
+        $c = $plan['counts'];
+        $msg = "Jubba SKU preview (nothing changed): {$c['matched']} variation(s) matched, "
+             . "{$c['to_update']} to update, {$c['already_correct']} already correct, "
+             . "{$c['duplicate_combos']} duplicate combo(s) (skipped on apply), "
+             . "{$c['missing']} expected combo(s) missing, {$c['unmatched']} unmatched, "
+             . "{$c['collisions']} SKU collision(s).";
+        return redirect()->route('products.sync')->with('success', $msg)
+            ->with('jubba_sku_plan', $plan);
+    }
+
+    /** Apply Al Baseet + Rayaan Classic SKUs. No create/delete; duplicates skipped. */
+    public function jubbaSkuApply()
+    {
+        $r = JubbaSkuAssignment::apply(auth()->user()->business_id);
+        $msg = "Jubba SKU applied: {$r['updated']} product(s) updated "
+             . "({$r['variant_rows_updated']} variant row(s)), "
+             . "{$r['skipped_duplicate']} duplicate(s) skipped, "
+             . "{$r['skipped_collision']} collision(s) skipped, "
+             . "{$r['missing']} combo(s) missing, {$r['unmatched']} unmatched. "
+             . "Run Push to send the new SKUs to WooCommerce.";
         return redirect()->route('products.sync')->with('success', $msg);
     }
 

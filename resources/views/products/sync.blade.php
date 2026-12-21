@@ -79,6 +79,62 @@
         </form>
     </div>
     @endif
+
+    <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 p-5 mt-5">
+        <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-1">Jubba SKU assignment</h3>
+        <p class="text-xs text-gray-500 dark:text-slate-400 mb-3">
+            Al Baseet: <span class="font-mono">W50/21</span> &middot; Rayaan Classic: <span class="font-mono">RC W50/21</span>
+            (colour W/B/A/C + size, 13 sizes). Preview first &mdash; nothing changes until Apply.
+            Duplicates are skipped; no product is created or deleted.
+        </p>
+        <div class="flex gap-3">
+            <form method="POST" action="{{ route('products.jubba-sku.preview') }}">
+                @csrf
+                <button type="submit" class="px-4 py-2 border border-gray-300 dark:border-slate-600 rounded-lg text-sm font-medium text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700">Preview SKUs</button>
+            </form>
+            <form method="POST" action="{{ route('products.jubba-sku.apply') }}"
+                  onsubmit="return confirm('Apply Al Baseet + Rayaan Classic SKUs? Existing SKUs of matched variations will be overwritten. Nothing will be deleted.')">
+                @csrf
+                <button type="submit" class="px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-medium">Apply SKUs</button>
+            </form>
+        </div>
+
+        @if(session('jubba_sku_plan'))
+            @php($plan = session('jubba_sku_plan'))
+            <div class="mt-4 text-xs text-gray-600 dark:text-slate-300 space-y-3">
+                @if($plan['duplicates'])
+                    <div>
+                        <p class="font-semibold text-amber-600">Duplicate combos (skipped on apply):</p>
+                        @foreach($plan['duplicates'] as $combo => $rows)
+                            <p>{{ $rows[0]['new_sku'] }}: {{ collect($rows)->map(fn($r) => $r['name'].' ['.$r['old_sku'].']')->implode(' | ') }}</p>
+                        @endforeach
+                    </div>
+                @endif
+                @if($plan['missing'])
+                    <div>
+                        <p class="font-semibold">Missing combos ({{ count($plan['missing']) }}):</p>
+                        <p>{{ collect($plan['missing'])->map(fn($m) => $m['family'].' '.$m['sku'])->implode(', ') }}</p>
+                    </div>
+                @endif
+                @if($plan['unmatched'])
+                    <div>
+                        <p class="font-semibold">Unmatched (no colour/size in name):</p>
+                        <p>{{ collect($plan['unmatched'])->map(fn($u) => $u['name'])->implode(' | ') }}</p>
+                    </div>
+                @endif
+                @if($plan['collisions'])
+                    <div>
+                        <p class="font-semibold text-red-600">SKU collisions (skipped on apply):</p>
+                        <p>{{ collect($plan['collisions'])->map(fn($c) => $c['sku'].' used by '.$c['name'])->implode(' | ') }}</p>
+                    </div>
+                @endif
+                <details>
+                    <summary class="cursor-pointer font-semibold">Matched variations ({{ count($plan['matched']) }})</summary>
+                    <p class="mt-1">{{ collect($plan['matched'])->map(fn($r) => $r['old_sku'].' → '.$r['new_sku'])->implode(', ') }}</p>
+                </details>
+            </div>
+        @endif
+    </div>
 </div>
 
 @endsection
