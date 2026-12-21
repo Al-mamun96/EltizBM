@@ -53,8 +53,8 @@ class DataToolsController extends Controller {
    return redirect()->route('settings.data-tools')->with('error',$e->getMessage());
   }
   $msg=$r['removed_count']===0
-   ? 'No exact fabric duplicates found; nothing was changed (already cleaned).'
-   : 'Exact fabric duplicate cleanup applied: removed '.$r['removed_count'].' imported CSV row(s) (৳'.number_format($r['removed_total'],2).'); MAT-linked originals kept.';
+   ? 'No approved similar fabric duplicates found; nothing was changed (already cleaned).'
+   : 'Similar fabric duplicate cleanup applied: removed '.$r['removed_count'].' imported CSV row(s) (৳'.number_format($r['removed_total'],2).'); MAT-linked originals kept.';
   return redirect()->route('settings.data-tools')->with('success',$msg);
  }
 }

@@ -14,25 +14,48 @@ use RuntimeException;
  * currently counted. This cleanup soft-deletes ONLY the imported
  * CSVEXP-20261221- copy; the MAT- original is always kept.
  *
- * Scope is deliberately narrow — fabric categories on both sides — because
- * a business-wide date+amount match would also catch unrelated accessory /
- * materials rows the user has not approved removing. The user approved
- * exactly the current 5 fabric duplicates totalling ৳271,365; apply aborts
- * if the live set is anything else (0 = already cleaned, idempotent no-op).
- * Similar-but-not-equal rows (e.g. ৳45,465 vs ৳45,500, ৳350 inside a
- * ৳1,190 total) never match: amount must be exact to the paisa.
+ * The exact-duplicate set (5 rows / ৳271,365) was already cleaned. The
+ * user has now also approved two specific similar duplicates: the imported
+ * ৳45,465 Fabric row duplicating MAT-20 (৳45,500), and the imported ৳350
+ * Kapor sample already included in MAT-7's ৳1,190 bill (350 sample + 840
+ * sota). Preview/apply therefore target ONLY those two imported references
+ * (exact reference prefix, title, date and amount, with the exact MAT-
+ * original present); apply aborts if the live set is anything else
+ * (0 = already cleaned, idempotent no-op).
  */
 class ExpenseDuplicateCleanupService
 {
-    public const EXPECTED_COUNT = 5;
-    public const EXPECTED_TOTAL = 271365.00;
+    public const EXPECTED_COUNT = 2;
+    public const EXPECTED_TOTAL = 45815.00;
+
+    /** User-approved similar duplicates: imported copy => kept MAT- original. */
+    private const APPROVED_SIMILAR = [
+        [
+            'imported_reference_prefix' => 'CSVEXP-20261221-136-',
+            'imported_date' => '2026-07-02',
+            'imported_title' => 'Fabric',
+            'imported_amount' => 45465.00,
+            'kept_reference' => 'MAT-20',
+            'kept_date' => '2026-07-02',
+            'kept_amount' => 45500.00,
+        ],
+        [
+            'imported_reference_prefix' => 'CSVEXP-20261221-16-',
+            'imported_date' => '2026-06-22',
+            'imported_title' => 'Kapor sample',
+            'imported_amount' => 350.00,
+            'kept_reference' => 'MAT-7',
+            'kept_date' => '2026-06-22',
+            'kept_amount' => 1190.00,
+        ],
+    ];
 
     /** Normalized category names considered fabric on either side. */
     private const FABRIC_CATEGORIES = ['fabric / kapor', 'fabrics', 'fabric'];
 
     public function preview(int $bizId): array
     {
-        return self::plan($this->rows($bizId));
+        return self::similarPlan($this->rows($bizId));
     }
 
     public function apply(int $bizId, int $userId, ?string $ip = null): array
@@ -42,7 +65,7 @@ class ExpenseDuplicateCleanupService
             DB::table('businesses')->where('id', $bizId)->lockForUpdate()->first();
 
             $models = $this->models($bizId, lock: true);
-            $plan = self::plan($this->rowArrays($models));
+            $plan = self::similarPlan($this->rowArrays($models));
 
             $count = $plan['count'];
             $total = $plan['total'];
@@ -51,7 +74,7 @@ class ExpenseDuplicateCleanupService
             if ($count !== 0 && !$isApprovedSet) {
                 throw new RuntimeException(
                     'Duplicate set changed since approval: found ' . $count
-                    . ' exact fabric duplicate(s) totalling ৳' . number_format($total, 2)
+                    . ' approved similar fabric duplicate(s) totalling ৳' . number_format($total, 2)
                     . ', expected ' . self::EXPECTED_COUNT . ' / ৳'
                     . number_format(self::EXPECTED_TOTAL, 2) . '. Nothing was changed; preview again.'
                 );
@@ -74,7 +97,7 @@ class ExpenseDuplicateCleanupService
             ActivityLog::create([
                 'business_id' => $bizId,
                 'user_id' => $userId,
-                'action' => 'expense_duplicate_cleanup_applied',
+                'action' => 'expense_similar_duplicate_cleanup_applied',
                 'model_type' => 'Transaction',
                 'model_id' => null,
                 'old_values' => ['pairs' => $plan['pairs']],
@@ -129,6 +152,50 @@ class ExpenseDuplicateCleanupService
             $total = round($total + (float) $row['amount'], 2);
         }
 
+        return ['pairs' => $pairs, 'count' => count($pairs), 'total' => $total];
+    }
+
+    /**
+     * Pure plan for the two user-approved similar duplicates.
+     *
+     * A pair forms only when the imported row matches its approved
+     * reference prefix, title, date and amount exactly AND the specified
+     * MAT- original (exact reference, date, amount) is present.
+     * Anything else — other references, changed titles/amounts, missing
+     * MAT- original — never pairs, so apply's guard aborts instead of
+     * deleting an unapproved row.
+     */
+    public static function similarPlan(array $rows): array
+    {
+        $pairs = [];
+        $total = 0.0;
+        foreach (self::APPROVED_SIMILAR as $spec) {
+            $imported = null;
+            $kept = null;
+            foreach ($rows as $row) {
+                if (!self::isFabricCategory($row['category'] ?? '')) {
+                    continue;
+                }
+                $ref = trim((string) ($row['reference'] ?? ''));
+                if ($imported === null
+                    && str_starts_with($ref, $spec['imported_reference_prefix'])
+                    && ($row['date'] ?? '') === $spec['imported_date']
+                    && trim((string) ($row['title'] ?? '')) === $spec['imported_title']
+                    && (int) round(((float) ($row['amount'] ?? 0)) * 100) === (int) round($spec['imported_amount'] * 100)) {
+                    $imported = $row;
+                }
+                if ($kept === null
+                    && strcasecmp($ref, $spec['kept_reference']) === 0
+                    && ($row['date'] ?? '') === $spec['kept_date']
+                    && (int) round(((float) ($row['amount'] ?? 0)) * 100) === (int) round($spec['kept_amount'] * 100)) {
+                    $kept = $row;
+                }
+            }
+            if ($imported !== null && $kept !== null) {
+                $pairs[] = ['imported' => $imported, 'kept' => $kept];
+                $total = round($total + (float) $imported['amount'], 2);
+            }
+        }
         return ['pairs' => $pairs, 'count' => count($pairs), 'total' => $total];
     }
 

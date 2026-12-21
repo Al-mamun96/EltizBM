@@ -28,23 +28,23 @@
   </div>
 
   <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 md:col-span-2">
-   <h3 class="font-semibold mb-2">Exact fabric duplicate cleanup</h3>
-   <p class="text-sm text-gray-500 mb-4">Finds imported CSV rows (CSVEXP-20261221-) in Fabric / Kapor or Fabrics that exactly duplicate a kept MAT-linked fabric expense — same date and same amount. Preview never changes data. Apply soft-deletes only the imported copy; the MAT-linked original is always kept. Similar-but-not-equal amounts never match. Approved set: 5 rows / ৳271,365.00; if the live set differs, apply aborts and changes nothing.</p>
+   <h3 class="font-semibold mb-2">Similar fabric duplicate cleanup</h3>
+   <p class="text-sm text-gray-500 mb-4">Finds the two user-approved similar imported CSV duplicates: 02 Jul 2026 Fabric ৳45,465 (CSVEXP-20261221-136-…) duplicating MAT-20 ৳45,500, and 22 Jun 2026 Kapor sample ৳350 (CSVEXP-20261221-16-…) already included in MAT-7 ৳1,190 (350 sample + 840 sota). Preview never changes data. Apply soft-deletes only those two imported copies; MAT-20 and MAT-7 are always kept. Approved set: 2 rows / ৳45,815.00; if the live set differs, apply aborts and changes nothing.</p>
    <form method="POST" action="{{ route('settings.data-tools.duplicates.preview') }}">@csrf
-    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview exact duplicates</button>
-    <label class="flex gap-2 text-sm mt-4 mb-3"><input type="checkbox" id="duplicate-apply-confirm" name="confirmed" value="1" onchange="document.getElementById('duplicate-apply-btn').disabled=!this.checked"> Confirm: remove the exact imported fabric duplicates listed in preview (MAT-linked originals kept)</label>
-    <button id="duplicate-apply-btn" formaction="{{ route('settings.data-tools.duplicates.apply') }}" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Remove exact duplicates</button>
+    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview similar duplicates</button>
+    <label class="flex gap-2 text-sm mt-4 mb-3"><input type="checkbox" id="duplicate-apply-confirm" name="confirmed" value="1" onchange="document.getElementById('duplicate-apply-btn').disabled=!this.checked"> Confirm: remove the 2 approved similar imported fabric duplicates listed in preview (MAT-20 and MAT-7 kept)</label>
+    <button id="duplicate-apply-btn" formaction="{{ route('settings.data-tools.duplicates.apply') }}" disabled class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed">Remove similar duplicates</button>
    </form>
   </div>
  </div>
  @if($duplicates)
  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-3">
-  <h3 class="font-semibold">Exact fabric duplicates — {{ $duplicates['count'] }} row(s) / ৳{{ number_format($duplicates['total'],2) }}</h3>
-  @if($duplicates['count']===0)<p class="text-sm text-gray-500">No exact fabric duplicates found. Nothing to remove.</p>
+  <h3 class="font-semibold">Similar fabric duplicates — {{ $duplicates['count'] }} row(s) / ৳{{ number_format($duplicates['total'],2) }}</h3>
+  @if($duplicates['count']===0)<p class="text-sm text-gray-500">No approved similar fabric duplicates found. Nothing to remove.</p>
   @else
-  <p class="text-sm text-gray-500">Each imported CSV row below duplicates the kept MAT-linked row beside it (same date, same amount). Apply removes only the imported copy.</p>
-  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Date</th><th>Imported CSV row (will remove)</th><th>Category</th><th>Amount</th><th>Kept MAT-linked original</th></tr></thead><tbody>
-   @foreach($duplicates['pairs'] as $pair)<tr class="border-b"><td class="py-2">{{ $pair['imported']['date'] }}</td><td>{{ $pair['imported']['title'] }} <span class="text-gray-400">({{ $pair['imported']['reference'] }})</span></td><td>{{ $pair['imported']['category'] }}</td><td>৳{{ number_format($pair['imported']['amount'],2) }}</td><td>{{ $pair['kept']['title'] }} <span class="text-gray-400">({{ $pair['kept']['reference'] }})</span></td></tr>@endforeach
+  <p class="text-sm text-gray-500">Each imported CSV row below duplicates / is included in the kept MAT-linked bill beside it. Apply removes only the imported copy.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Date</th><th>Imported CSV row (will remove)</th><th>Category</th><th>Amount</th><th>Kept MAT-linked original</th><th>Kept amount</th></tr></thead><tbody>
+   @foreach($duplicates['pairs'] as $pair)<tr class="border-b"><td class="py-2">{{ $pair['imported']['date'] }}</td><td>{{ $pair['imported']['title'] }} <span class="text-gray-400">({{ $pair['imported']['reference'] }})</span></td><td>{{ $pair['imported']['category'] }}</td><td>৳{{ number_format($pair['imported']['amount'],2) }}</td><td>{{ $pair['kept']['title'] }} <span class="text-gray-400">({{ $pair['kept']['reference'] }})</span></td><td>৳{{ number_format($pair['kept']['amount'],2) }}</td></tr>@endforeach
   </tbody></table></div>
   @endif
  </div>

@@ -143,4 +143,27 @@ class DataToolsTest extends TestCase {
   $this->assertSame(1,$dup['count']);
   $this->assertSame(201,$dup['pairs'][0]['imported']['id']);
  }
+
+ public function test_similar_fabric_duplicate_cleanup_plan(): void {
+  $rows=[
+   ['id'=>136,'date'=>'2026-07-02','title'=>'Fabric','amount'=>45465,'category'=>'Fabrics','reference'=>'CSVEXP-20261221-136-6f7ebaa506'],
+   ['id'=>20,'date'=>'2026-07-02','title'=>'JUBBA FABRICS — Hanif Fabrics','amount'=>45500,'category'=>'Fabric / Kapor','reference'=>'MAT-20'],
+   ['id'=>16,'date'=>'2026-06-22','title'=>'Kapor sample','amount'=>350,'category'=>'Fabric / Kapor','reference'=>'CSVEXP-20261221-16-340648479d'],
+   ['id'=>7,'date'=>'2026-06-22','title'=>'Sample Fabrics+Sota (350+840)','amount'=>1190,'category'=>'Fabric / Kapor','reference'=>'MAT-7'],
+   // Same reference prefix but changed title/amount must never pair.
+   ['id'=>999,'date'=>'2026-07-02','title'=>'Fabric changed','amount'=>45465,'category'=>'Fabrics','reference'=>'CSVEXP-20261221-136-other'],
+  ];
+  $plan=ExpenseDuplicateCleanupService::similarPlan($rows);
+  $this->assertSame(2,$plan['count']);
+  $this->assertSame(45815.0,$plan['total']);
+  $this->assertSame([136,16],array_column(array_column($plan['pairs'],'imported'),'id'));
+  $this->assertSame(['MAT-20','MAT-7'],array_column(array_column($plan['pairs'],'kept'),'reference'));
+  // Idempotent: imported copies gone -> 0.
+  $remaining=array_values(array_filter($rows,fn($r)=>!in_array($r['id'],[136,16],true)));
+  $rerun=ExpenseDuplicateCleanupService::similarPlan($remaining);
+  $this->assertSame(0,$rerun['count']); $this->assertSame(0.0,$rerun['total']);
+  // Missing MAT- original -> that pair does not form (apply guard aborts on 1).
+  $missing=array_values(array_filter($rows,fn($r)=>$r['reference']!=='MAT-7'));
+  $this->assertSame(1,ExpenseDuplicateCleanupService::similarPlan($missing)['count']);
+ }
 }
