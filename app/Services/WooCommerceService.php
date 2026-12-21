@@ -12,6 +12,7 @@ use App\Models\Customer;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use App\Support\JubbaSkuAssignment;
 
 class WooCommerceService
 {
@@ -37,12 +38,12 @@ class WooCommerceService
     // =============================================
     // HTTP CLIENT
     // =============================================
-    protected function client()
+    protected function client(int $timeout = 30)
     {
         return Http::withBasicAuth(
             $this->settings->consumer_key,
             $this->settings->consumer_secret
-        )->timeout(30)->acceptJson();
+        )->timeout($timeout)->acceptJson();
     }
 
     /**
@@ -335,65 +336,212 @@ class WooCommerceService
     // =============================================
     // SYNC STOCK: Fulfillo → WooCommerce
     // =============================================
+    /**
+     * Parse a Woo batch response ({update:[{id,...}|{id,error:{...}}]}).
+     * Returns [successful Woo ids, error strings]. Items absent from the
+     * response count as failures so counts never overstate success.
+     */
+    public static function parseBatchUpdateResponse(array $body, array $sentIds): array
+    {
+        $ok = [];
+        $errors = [];
+        $seen = [];
+        foreach (($body['update'] ?? []) as $item) {
+            if (!is_array($item) || !isset($item['id'])) continue;
+            $id = (int) $item['id'];
+            $seen[] = $id;
+            if (!empty($item['error'])) {
+                $msg = is_array($item['error'])
+                    ? ($item['error']['message'] ?? $item['error']['code'] ?? 'unknown error')
+                    : (string) $item['error'];
+                $errors[] = "Woo #{$id}: {$msg}";
+            } else {
+                $ok[] = $id;
+            }
+        }
+        foreach (array_diff(array_map('intval', $sentIds), $seen) as $id) {
+            $errors[] = "Woo #{$id}: no result returned by batch API";
+        }
+        return [$ok, $errors];
+    }
+
+    /**
+     * POST update items to a Woo batch endpoint in chunks (Woo caps batch
+     * at 100; 50 keeps each request well inside gateway timeouts).
+     * $items: list of payload arrays each containing 'id'.
+     * Returns [successful Woo ids, error strings].
+     */
+    protected function batchUpdate(string $url, array $items): array
+    {
+        $ok = [];
+        $errors = [];
+        foreach (array_chunk($items, 50) as $chunk) {
+            $ids = array_column($chunk, 'id');
+            try {
+                $response = $this->client(60)->post($url, ['update' => array_values($chunk)]);
+                if ($response->successful()) {
+                    [$chunkOk, $chunkErrors] = self::parseBatchUpdateResponse($response->json() ?: [], $ids);
+                    $ok = array_merge($ok, $chunkOk);
+                    $errors = array_merge($errors, $chunkErrors);
+                } else {
+                    $detail = $response->json('message') ?: ('HTTP ' . $response->status());
+                    foreach ($ids as $id) $errors[] = "Woo #{$id}: {$detail}";
+                    Log::warning('Woo batch update failed', ['url' => $url, 'status' => $response->status(), 'count' => count($ids)]);
+                }
+            } catch (\Exception $e) {
+                foreach ($ids as $id) $errors[] = "Woo #{$id}: " . $e->getMessage();
+                Log::warning('Woo batch update exception', ['url' => $url, 'error' => $e->getMessage(), 'count' => count($ids)]);
+            }
+        }
+        return [$ok, $errors];
+    }
+
+    /**
+     * Targeted SKU-only push for Al Baseet + Rayaan Classic matched
+     * variations (the JubbaSkuAssignment set). Only rows whose local SKU
+     * already equals the assigned SKU are pushed, so this never sends a
+     * stale VAR-/WOO- SKU. Uses the variations batch endpoint grouped by
+     * parent product. Nothing else (price/stock/status) is touched.
+     */
+    public function pushJubbaSkusToWoo(int $businessId): array
+    {
+        $plan = JubbaSkuAssignment::preview($businessId);
+        $dupCombos = array_keys($plan['duplicates']);
+        $colliding = collect($plan['collisions'])->pluck('sku')->all();
+
+        $rows = [];
+        $skipped = 0;
+        foreach ($plan['matched'] as $row) {
+            $combo = "{$row['family']}|{$row['colour']}|{$row['size']}";
+            if (in_array($combo, $dupCombos, true)
+                || in_array($row['new_sku'], $colliding, true)
+                || $row['old_sku'] !== $row['new_sku']   // not applied locally yet
+                || !$row['woo_product_id']) {
+                $skipped++;
+                continue;
+            }
+            $rows[] = $row;
+        }
+
+        // Variation product woo_product_id = Woo variation id; parent via ProductVariant.
+        $parentWooByVariation = ProductVariant::whereIn('woo_variant_id', collect($rows)->pluck('woo_product_id'))
+            ->with('product:id,woo_product_id,business_id')->get()
+            ->filter(fn ($v) => $v->product && $v->product->business_id === $businessId)
+            ->mapWithKeys(fn ($v) => [(int) $v->woo_variant_id => (int) $v->product->woo_product_id]);
+
+        $byParent = [];
+        $localIdByWooId = [];
+        $errors = [];
+        foreach ($rows as $row) {
+            $parentWooId = $parentWooByVariation[(int) $row['woo_product_id']] ?? null;
+            if (!$parentWooId) {
+                $skipped++;
+                $errors[] = "{$row['name']}: parent Woo product not found, skipped";
+                continue;
+            }
+            $byParent[$parentWooId][] = ['id' => (int) $row['woo_product_id'], 'sku' => $row['new_sku']];
+            $localIdByWooId[(int) $row['woo_product_id']] = $row['id'];
+        }
+
+        $updated = 0;
+        foreach ($byParent as $parentWooId => $items) {
+            [$ok, $batchErrors] = $this->batchUpdate(
+                $this->baseUrl . "products/{$parentWooId}/variations/batch", $items);
+            $updated += count($ok);
+            $errors = array_merge($errors, $batchErrors);
+            if ($ok) {
+                Product::where('business_id', $businessId)
+                    ->whereIn('id', collect($ok)->map(fn ($id) => $localIdByWooId[$id] ?? null)->filter())
+                    ->update(['woo_synced_at' => now()]);
+            }
+        }
+
+        if ($updated > 0) $this->settings->update(['last_synced_at' => now()]);
+
+        return [
+            'updated' => $updated,
+            'failed'  => count($errors),
+            'skipped' => $skipped,
+            'errors'  => $errors,
+        ];
+    }
+
     public function pushStockToWoo(int $businessId): array
     {
-        $updated = 0;
-        $errors  = [];
-
+        // Batch API instead of one PUT per product: 461 sequential PUTs
+        // (30s timeout each) blew past the web gateway timeout, so the
+        // request died with no banner and last_synced_at never updated.
         $products = Product::where('business_id', $businessId)
             ->whereNotNull('woo_product_id')->get();
 
-        // Variation products are stored locally with woo_product_id = the Woo
-        // VARIATION id; their parent Woo product id comes via ProductVariant.
         $parentWooByVariation = ProductVariant::whereIn('woo_variant_id', $products->pluck('woo_product_id'))
             ->with('product:id,woo_product_id,business_id')->get()
             ->filter(fn ($v) => $v->product && $v->product->business_id === $businessId)
-            ->mapWithKeys(fn ($v) => [$v->woo_variant_id => $v->product->woo_product_id]);
+            ->mapWithKeys(fn ($v) => [(int) $v->woo_variant_id => (int) $v->product->woo_product_id]);
 
+        $productItems = [];
+        $variationItemsByParent = [];
+        $localIdByWooId = [];
         foreach ($products as $product) {
-            try {
-                $parentWooId = $parentWooByVariation[$product->woo_product_id] ?? null;
-                if ($parentWooId) {
-                    // Variation: PUT products/{parent}/variations/{variation}
-                    $url = $this->baseUrl . "products/{$parentWooId}/variations/{$product->woo_product_id}";
-                    $payload = [
-                        'regular_price'  => (string) $product->price,
-                        'sale_price'     => $product->sale_price ? (string) $product->sale_price : '',
-                        'status'         => $product->is_active ? 'publish' : 'private',
-                    ];
-                    if ($product->sku) $payload['sku'] = $product->sku;
-                    if ($product->track_stock) {
-                        $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
-                    }
-                } elseif (($product->type ?? 'simple') === 'variable') {
-                    // Parent variable product: title/status only; stock+price live on variations.
-                    $url = $this->baseUrl . "products/{$product->woo_product_id}";
-                    $payload = ['name' => $product->name, 'status' => $product->is_active ? 'publish' : 'draft'];
-                } else {
-                    $url = $this->baseUrl . "products/{$product->woo_product_id}";
-                    $payload = [
-                        'name'          => $product->name,
-                        'regular_price' => (string) $product->price,
-                        'sale_price'    => $product->sale_price ? (string) $product->sale_price : '',
-                        'status'        => $product->is_active ? 'publish' : 'draft',
-                    ];
-                    if ($product->sku) $payload['sku'] = $product->sku;
-                    if ($product->track_stock) {
-                        $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
-                    }
+            $wooId = (int) $product->woo_product_id;
+            $localIdByWooId[$wooId] = $product->id;
+            $parentWooId = $parentWooByVariation[$wooId] ?? null;
+            if ($parentWooId) {
+                $payload = [
+                    'id'             => $wooId,
+                    'regular_price'  => (string) $product->price,
+                    'sale_price'     => $product->sale_price ? (string) $product->sale_price : '',
+                    'status'         => $product->is_active ? 'publish' : 'private',
+                ];
+                if ($product->sku) $payload['sku'] = $product->sku;
+                if ($product->track_stock) {
+                    $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
                 }
-                $response = $this->client()->put($url, $payload);
-                if ($response->successful()) {
-                    $updated++;
-                    $product->update(['woo_synced_at' => now()]);
-                } else {
-                    $errors[] = "Product #{$product->id}: HTTP " . $response->status();
+                $variationItemsByParent[$parentWooId][] = $payload;
+            } elseif (($product->type ?? 'simple') === 'variable') {
+                $productItems[] = [
+                    'id' => $wooId, 'name' => $product->name,
+                    'status' => $product->is_active ? 'publish' : 'draft',
+                ];
+            } else {
+                $payload = [
+                    'id'            => $wooId,
+                    'name'          => $product->name,
+                    'regular_price' => (string) $product->price,
+                    'sale_price'    => $product->sale_price ? (string) $product->sale_price : '',
+                    'status'        => $product->is_active ? 'publish' : 'draft',
+                ];
+                if ($product->sku) $payload['sku'] = $product->sku;
+                if ($product->track_stock) {
+                    $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
                 }
-            } catch (\Exception $e) {
-                $errors[] = "Product #{$product->id}: " . $e->getMessage();
+                $productItems[] = $payload;
             }
         }
-        return ['updated' => $updated, 'errors' => $errors];
+
+        $updated = 0;
+        $errors = [];
+        $okIds = [];
+        if ($productItems) {
+            [$ok, $batchErrors] = $this->batchUpdate($this->baseUrl . 'products/batch', $productItems);
+            $okIds = array_merge($okIds, $ok);
+            $errors = array_merge($errors, $batchErrors);
+        }
+        foreach ($variationItemsByParent as $parentWooId => $items) {
+            [$ok, $batchErrors] = $this->batchUpdate(
+                $this->baseUrl . "products/{$parentWooId}/variations/batch", $items);
+            $okIds = array_merge($okIds, $ok);
+            $errors = array_merge($errors, $batchErrors);
+        }
+        $updated = count($okIds);
+        if ($okIds) {
+            Product::where('business_id', $businessId)
+                ->whereIn('id', collect($okIds)->map(fn ($id) => $localIdByWooId[$id] ?? null)->filter())
+                ->update(['woo_synced_at' => now()]);
+            $this->settings->update(['last_synced_at' => now()]);
+        }
+
+        return ['updated' => $updated, 'failed' => count($errors), 'errors' => $errors];
     }
 
     /**

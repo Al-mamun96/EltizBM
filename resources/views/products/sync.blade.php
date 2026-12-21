@@ -105,6 +105,18 @@
             </form>
         </div>
 
+        <form method="POST" action="{{ route('products.jubba-sku.push-woo') }}" class="flex items-center gap-3 mt-3">
+            @csrf
+            <label for="jubba-sku-push-confirm" class="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" id="jubba-sku-push-confirm" name="confirmed" value="1" required
+                       class="rounded border-gray-300 dark:border-slate-600 text-primary-600"
+                       onchange="document.getElementById('jubba-sku-push').disabled = !this.checked">
+                <span>Confirm: push only Al Baseet + Rayaan Classic SKUs to WooCommerce (batch, SKU only)</span>
+            </label>
+            <button type="submit" id="jubba-sku-push" disabled
+                    class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-medium">Push Jubba SKUs to Woo</button>
+        </form>
+
         @if(session('jubba_sku_plan'))
             @php($plan = session('jubba_sku_plan'))
             <div class="mt-4 text-xs text-gray-600 dark:text-slate-300 space-y-3">

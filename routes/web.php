@@ -135,6 +135,7 @@ Route::middleware(['auth', 'business'])->group(function () {
         Route::post('/sync',       [ProductController::class, 'doSync'])->name('do-sync');
         Route::post('/jubba-sku/preview', [ProductController::class, 'jubbaSkuPreview'])->name('jubba-sku.preview');
         Route::post('/jubba-sku/apply',   [ProductController::class, 'jubbaSkuApply'])->name('jubba-sku.apply');
+        Route::post('/jubba-sku/push-woo', [ProductController::class, 'jubbaSkuPushWoo'])->name('jubba-sku.push-woo');
         Route::get('/{product}',     [ProductController::class, 'show'])->name('show');
         Route::get('/{product}/edit',[ProductController::class, 'edit'])->name('edit');
         Route::get('/{product}/quick-edit',[ProductController::class, 'quickEdit'])->name('quick-edit');

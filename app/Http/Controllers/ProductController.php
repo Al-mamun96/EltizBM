@@ -424,11 +424,11 @@ class ProductController extends Controller
         } elseif ($type === 'full') {
             $pull = $service->syncProductsFromWoo($bizId);
             $push = $service->pushStockToWoo($bizId);
-            $msg = "Full sync: {$pull['imported']} imported, {$pull['updated']} updated, {$push['updated']} pushed to Woo.";
+            $msg = "Full sync: {$pull['imported']} imported, {$pull['updated']} updated, {$push['updated']} pushed to Woo, " . ($push['failed'] ?? 0) . " push failed.";
             $result = ['errors' => array_merge($pull['errors'], $push['errors'])];
         } elseif ($type === 'stock' || $type === 'push_all') {
             $result = $service->pushStockToWoo($bizId);
-            $msg = "Stock pushed: {$result['updated']} products updated.";
+            $msg = "Stock pushed: {$result['updated']} products updated, " . ($result['failed'] ?? count($result['errors'])) . " failed.";
         } else {
             $result = $service->syncProductsFromWoo($bizId);
             $msg = "Sync complete: {$result['imported']} imported, {$result['updated']} updated.";
@@ -469,8 +469,33 @@ class ProductController extends Controller
              . "{$r['skipped_duplicate']} duplicate(s) skipped, "
              . "{$r['skipped_collision']} collision(s) skipped, "
              . "{$r['missing']} combo(s) missing, {$r['unmatched']} unmatched. "
-             . "Run Push to send the new SKUs to WooCommerce.";
+             . "Use Push Jubba SKUs below to send only these SKUs to WooCommerce.";
         return redirect()->route('products.sync')->with('success', $msg);
+    }
+
+    /** Push only Al Baseet + Rayaan Classic SKUs to Woo (batch, SKU field only). */
+    public function jubbaSkuPushWoo(Request $request)
+    {
+        if (! $request->boolean('confirmed')) {
+            return redirect()->route('products.sync')
+                ->with('error', 'Tick the confirmation checkbox before pushing Jubba SKUs to WooCommerce. Nothing was changed.');
+        }
+        $bizId = auth()->user()->business_id;
+        $wooSettings = \App\Models\WoocommerceSetting::where('business_id', $bizId)
+            ->where('is_active', true)->first();
+        if (!$wooSettings) {
+            return redirect()->route('products.sync')
+                ->with('error', 'WooCommerce not configured. Go to Integrations → WooCommerce to set it up.');
+        }
+        $r = (new \App\Services\WooCommerceService($wooSettings))->pushJubbaSkusToWoo($bizId);
+        $msg = "Jubba SKU push to Woo: {$r['updated']} variation SKU(s) updated, "
+             . "{$r['failed']} failed, {$r['skipped']} skipped "
+             . "(duplicate/not applied/no Woo id). Only Al Baseet + Rayaan Classic SKUs were sent.";
+        if ($r['errors']) {
+            $msg .= ' First errors: ' . implode(' | ', array_slice($r['errors'], 0, 3));
+        }
+        return redirect()->route('products.sync')
+            ->with($r['failed'] && !$r['updated'] ? 'error' : 'success', $msg);
     }
 
     public function export(Request $request)
