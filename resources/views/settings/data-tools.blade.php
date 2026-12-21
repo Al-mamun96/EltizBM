@@ -19,6 +19,7 @@
    <form method="POST" action="{{ route('settings.data-tools.preview') }}" enctype="multipart/form-data">@csrf
     <input type="file" name="csv" accept=".csv,text/csv" required class="block w-full text-sm mb-3">
     <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview only</button>
+    <button formaction="{{ route('settings.data-tools.not-in-csv') }}" class="px-4 py-2 bg-white border border-primary-600 text-primary-700 rounded-lg text-sm">Download not-in-CSV report</button>
     <button type="button" disabled class="px-4 py-2 bg-gray-200 text-gray-500 rounded-lg text-sm cursor-not-allowed">Apply disabled</button>
    </form>
   </div>
@@ -40,9 +41,18 @@
     ['Exact matches',count($report['exact_matches'])],
     ['CSV duplicates',count($report['csv']['duplicates'])],
     ['CSV outside period',count($report['csv_outside_period'])],
+    ['Current not in CSV',$report['not_in_csv']['count'].' / ৳'.number_format($report['not_in_csv']['total'],2)],
    ] as [$label,$value])<div class="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg"><div class="text-gray-500">{{ $label }}</div><div class="font-semibold">{{ $value }}</div></div>@endforeach
   </div>
   @foreach($report['warnings'] as $w)<div class="p-3 bg-amber-50 text-amber-800 rounded-lg text-sm">{{ $w }}</div>@endforeach
+  <div><h4 class="font-semibold mb-2">Current expenses not in CSV — summary by category / status</h4>
+   <p class="text-sm text-gray-500 mb-2">Exact match = same date, title and amount (duplicate rows matched one-for-one). Use “Download not-in-CSV report” above with the same CSV for row-level date, title, category, amount, method, reference, status and reason.</p>
+   <div class="flex flex-wrap gap-2 mb-3">
+    @foreach($report['not_in_csv']['by_status'] as $s)<span class="px-3 py-1 bg-gray-100 dark:bg-slate-700 rounded-full text-sm">{{ $s['status'] }}: {{ $s['count'] }} / ৳{{ number_format($s['total'],2) }}</span>@endforeach
+   </div>
+   <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Category</th><th>Status</th><th>Rows</th><th>Total</th></tr></thead><tbody>
+    @foreach($report['not_in_csv']['by_category_status'] as $s)<tr class="border-b"><td class="py-2">{{ $s['category'] }}</td><td>{{ $s['status'] }}</td><td>{{ $s['count'] }}</td><td>৳{{ number_format($s['total'],2) }}</td></tr>@endforeach
+   </tbody></table></div></div>
   <div><h4 class="font-semibold mb-2">CSV categories</h4><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Category</th><th>Rows</th><th>Total</th></tr></thead><tbody>
    @foreach($report['csv']['sections'] as $s)<tr class="border-b"><td class="py-2">{{ $s['category'] }}</td><td>{{ $s['count'] }}</td><td>৳{{ number_format($s['total'],2) }}</td></tr>@endforeach
   </tbody></table></div></div>
