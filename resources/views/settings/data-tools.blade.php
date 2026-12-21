@@ -1,0 +1,59 @@
+@extends('layouts.app')
+@section('title','Data Tools')
+@section('content')
+<div class="max-w-6xl mx-auto space-y-5">
+ <div><h2 class="text-xl font-semibold">Data Tools</h2><p class="text-sm text-gray-500">Backup download and expense replacement preview. Preview never changes data.</p></div>
+ @if($errors->any())<div class="p-3 bg-red-50 text-red-700 rounded-xl text-sm">{{ $errors->first() }}</div>@endif
+ <div class="grid md:grid-cols-2 gap-5">
+  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5">
+   <h3 class="font-semibold mb-2">Business data backup</h3>
+   <p class="text-sm text-gray-500 mb-4">ZIP with CSV + JSON per table for current business only, manifest row counts and SHA-256 checksums. Passwords, tokens, API keys and integration secrets are excluded.</p>
+   <form method="POST" action="{{ route('settings.data-tools.backup') }}">@csrf
+    <label class="flex gap-2 text-sm mb-3"><input type="checkbox" name="confirmed" value="1" required> I understand this downloads business data.</label>
+    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Download backup ZIP</button>
+   </form>
+  </div>
+  <div class="bg-white dark:bg-slate-800 rounded-xl border p-5">
+   <h3 class="font-semibold mb-2">Expense replacement preview</h3>
+   <p class="text-sm text-gray-500 mb-4">Upload category-section CSV. This only analyzes what would be removed, kept or protected. Apply is disabled pending approval.</p>
+   <form method="POST" action="{{ route('settings.data-tools.preview') }}" enctype="multipart/form-data">@csrf
+    <input type="file" name="csv" accept=".csv,text/csv" required class="block w-full text-sm mb-3">
+    <button class="px-4 py-2 bg-primary-600 text-white rounded-lg text-sm">Preview only</button>
+    <button type="button" disabled class="px-4 py-2 bg-gray-200 text-gray-500 rounded-lg text-sm cursor-not-allowed">Apply disabled</button>
+   </form>
+  </div>
+ </div>
+ @if($report)
+ <div class="bg-white dark:bg-slate-800 rounded-xl border p-5 space-y-5">
+  <h3 class="font-semibold">Preview report — {{ $filename ?? 'CSV' }}</h3>
+  <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+   @foreach([
+    ['Period',$report['period']['from'].' to '.$report['period']['to']],
+    ['CSV rows / total',$report['csv']['count'].' / ৳'.number_format($report['csv']['total'],2)],
+    ['Current expenses',$report['current']['count'].' / ৳'.number_format($report['current']['total'],2)],
+    ['Would remove',$report['would_remove']['count'].' / ৳'.number_format($report['would_remove']['total'],2)],
+    ['Protected wages',$report['protected']['wage']['count'].' / ৳'.number_format($report['protected']['wage']['total'],2)],
+    ['Protected linked',$report['protected']['linked']['count'].' / ৳'.number_format($report['protected']['linked']['total'],2)],
+    ['Protected transfers',$report['protected']['transfer']['count'].' / ৳'.number_format($report['protected']['transfer']['total'],2)],
+    ['Kept outside period',$report['kept_outside_period']['count'].' / ৳'.number_format($report['kept_outside_period']['total'],2)],
+    ['Net expense delta','৳'.number_format($report['net_expense_delta'],2)],
+    ['Exact matches',count($report['exact_matches'])],
+    ['CSV duplicates',count($report['csv']['duplicates'])],
+    ['CSV outside period',count($report['csv_outside_period'])],
+   ] as [$label,$value])<div class="p-3 bg-gray-50 dark:bg-slate-700/50 rounded-lg"><div class="text-gray-500">{{ $label }}</div><div class="font-semibold">{{ $value }}</div></div>@endforeach
+  </div>
+  @foreach($report['warnings'] as $w)<div class="p-3 bg-amber-50 text-amber-800 rounded-lg text-sm">{{ $w }}</div>@endforeach
+  <div><h4 class="font-semibold mb-2">CSV categories</h4><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Category</th><th>Rows</th><th>Total</th></tr></thead><tbody>
+   @foreach($report['csv']['sections'] as $s)<tr class="border-b"><td class="py-2">{{ $s['category'] }}</td><td>{{ $s['count'] }}</td><td>৳{{ number_format($s['total'],2) }}</td></tr>@endforeach
+  </tbody></table></div></div>
+  <div><h4 class="font-semibold mb-2">Current categories</h4><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Category</th><th>Rows</th><th>Total</th><th>Would remove</th></tr></thead><tbody>
+   @foreach($report['current']['categories'] as $s)<tr class="border-b"><td class="py-2">{{ $s['category'] }}</td><td>{{ $s['count'] }}</td><td>৳{{ number_format($s['total'],2) }}</td><td>{{ $s['would_remove_count'] }} / ৳{{ number_format($s['would_remove_total'],2) }}</td></tr>@endforeach
+  </tbody></table></div></div>
+  <div><h4 class="font-semibold mb-2">Payment method / account impact</h4><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left border-b"><th class="py-2">Method</th><th>CSV total</th><th>Account</th><th>Balance delta if applied</th></tr></thead><tbody>
+   @foreach($report['methods'] as $m)<tr class="border-b"><td class="py-2">{{ $m['method'] }}</td><td>৳{{ number_format($m['total'],2) }}</td><td>{{ $m['account'] ?? 'Mapping needed' }}</td><td>৳{{ number_format($m['balance_delta'],2) }}</td></tr>@endforeach
+  </tbody></table></div></div>
+  <div><h4 class="font-semibold mb-2">Protected data (never touched)</h4><p class="text-sm text-gray-500">{{ collect($report['protected_table_counts'])->map(fn($v,$k)=>"$k: $v")->implode(' · ') }}</p></div>
+ </div>
+ @endif
+</div>
+@endsection

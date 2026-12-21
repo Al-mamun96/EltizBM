@@ -344,6 +344,9 @@ Route::middleware(['auth', 'business'])->group(function () {
             Route::post('/automation/facebook/subscribe', [\App\Http\Controllers\FacebookConnectionController::class, 'subscribe'])->middleware('throttle:5,1')->name('facebook.subscribe');
             Route::post('/automation/facebook/pause', [\App\Http\Controllers\FacebookConnectionController::class, 'pause'])->name('facebook.pause');
             Route::get('/automation', [\App\Http\Controllers\AutomationSettingsController::class, 'edit'])->name('automation');
+            Route::get('/data-tools', [\App\Http\Controllers\DataToolsController::class, 'index'])->name('data-tools');
+            Route::post('/data-tools/backup', [\App\Http\Controllers\DataToolsController::class, 'backup'])->name('data-tools.backup');
+            Route::post('/data-tools/expense-preview', [\App\Http\Controllers\DataToolsController::class, 'preview'])->name('data-tools.preview');
             Route::post('/automation', [\App\Http\Controllers\AutomationSettingsController::class, 'update'])->name('automation.update');
             Route::post('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'rotate'])->name('automation.token');
             Route::delete('/automation/token', [\App\Http\Controllers\AutomationSettingsController::class, 'revoke'])->name('automation.revoke');
