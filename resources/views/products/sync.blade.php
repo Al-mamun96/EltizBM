@@ -62,6 +62,13 @@
                 </div>
             </label>
 
+            <label class="flex items-center gap-3 p-3 border border-gray-200 dark:border-slate-600 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors">
+                <input type="radio" name="sync_type" value="diff" class="text-primary-600">
+                <div>
+                    <p class="text-sm font-medium text-gray-900 dark:text-white">Check differences only (no changes)</p>
+                    <p class="text-xs text-gray-500 dark:text-slate-400">Compare Woo vs app: missing items, price/stock differences</p>
+                </div>
+            </label>
             <button type="submit"
                     class="w-full flex items-center justify-center gap-2 bg-primary-600 hover:bg-primary-700 text-white font-medium py-3 rounded-lg text-sm transition-colors">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -105,8 +105,9 @@ class WooCommerceService
                 foreach ($wooProducts as $wp) {
                     try {
                         $existing = Product::where('business_id', $businessId)
-                            ->where('woo_product_id', $wp['id'])
-                            ->first();
+                            ->where('woo_product_id', $wp['id'])->first()
+                            ?: (!empty($wp['sku']) ? Product::where('business_id', $businessId)
+                                ->where('sku', $wp['sku'])->whereNull('woo_product_id')->first() : null);
 
                         // Base data that always updates
                         $productData = [
@@ -223,10 +224,14 @@ class WooCommerceService
             if ($vRegular > 0)            $minRegular = $minRegular === null ? $vRegular : min($minRegular, $vRegular);
             if ($vSale !== null && $vSale > 0) $minSale = $minSale === null ? $vSale : min($minSale, $vSale);
 
-            // Create as separate product
-            Product::updateOrCreate(
-                ['woo_product_id' => $variant['id']],
-                [
+            // Create as separate product (business-scoped: never touch another
+            // business's product that happens to share a Woo variation id).
+            // Match by SKU first when the local row has no Woo id yet.
+            $existingVariation = Product::where('business_id', $businessId)
+                    ->where('woo_product_id', $variant['id'])->first()
+                ?: (!empty($variant['sku']) ? Product::where('business_id', $businessId)
+                    ->where('sku', $variant['sku'])->whereNull('woo_product_id')->first() : null);
+            $variationData = [
                     'business_id'     => $businessId,
                     'name'            => $variantName,
                     'slug'            => \Illuminate\Support\Str::slug($variantName) . '-' . $variant['id'],
@@ -244,12 +249,15 @@ class WooCommerceService
                     'low_stock_alert' => $parent->low_stock_alert ?? 5,
                     'woo_product_id'  => $variant['id'],
                     'woo_synced_at'   => now(),
-                ]
-            );
+                ];
+            $variationData['is_active'] = ($variant['status'] ?? 'publish') === 'publish';
+            $variationData['track_stock'] = $variant['manage_stock'] ?? true;
+            if ($existingVariation) { $existingVariation->update($variationData); }
+            else { Product::create($variationData); }
 
             // Also keep in product_variants for reference
             ProductVariant::updateOrCreate(
-                ['woo_variant_id' => $variant['id']],
+                ['product_id' => $localProductId, 'woo_variant_id' => $variant['id']],
                 [
                     'product_id' => $localProductId,
                     'name'       => collect($variant['attributes'])->pluck('option')->implode(' / '),
@@ -263,12 +271,12 @@ class WooCommerceService
 
         // Reflect representative pricing on the parent so its Regular/Sale Price fields
         // are not blank for variable products.
-        if ($minRegular !== null) {
-            $parent->update([
-                'price'      => $minRegular,
-                'sale_price' => $minSale,
-            ]);
-        }
+        $parent->update(array_filter([
+            'price'      => $minRegular,
+            'sale_price' => $minSale,
+            // Parent stock is the sum of its variations (Woo leaves it null).
+            'stock'      => (int) ProductVariant::where('product_id', $localProductId)->sum('stock'),
+        ], fn ($v) => $v !== null));
     } catch (\Exception $e) {
         Log::warning('Variant sync failed', ['product' => $wooProductId, 'error' => $e->getMessage()]);
     }
@@ -283,22 +291,49 @@ class WooCommerceService
         $errors  = [];
 
         $products = Product::where('business_id', $businessId)
-            ->whereNotNull('woo_product_id')
-            ->where('track_stock', true)
-            ->get();
+            ->whereNotNull('woo_product_id')->get();
+
+        // Variation products are stored locally with woo_product_id = the Woo
+        // VARIATION id; their parent Woo product id comes via ProductVariant.
+        $parentWooByVariation = ProductVariant::whereIn('woo_variant_id', $products->pluck('woo_product_id'))
+            ->with('product:id,woo_product_id,business_id')->get()
+            ->filter(fn ($v) => $v->product && $v->product->business_id === $businessId)
+            ->mapWithKeys(fn ($v) => [$v->woo_variant_id => $v->product->woo_product_id]);
 
         foreach ($products as $product) {
             try {
-                $response = $this->client()->put(
-                    $this->baseUrl . "products/{$product->woo_product_id}",
-                    [
-                        'stock_quantity' => $product->stock,
-                        'manage_stock'   => true,
-                    ]
-                );
-
+                $parentWooId = $parentWooByVariation[$product->woo_product_id] ?? null;
+                if ($parentWooId) {
+                    // Variation: PUT products/{parent}/variations/{variation}
+                    $url = $this->baseUrl . "products/{$parentWooId}/variations/{$product->woo_product_id}";
+                    $payload = [
+                        'regular_price'  => (string) $product->price,
+                        'sale_price'     => $product->sale_price ? (string) $product->sale_price : '',
+                        'status'         => $product->is_active ? 'publish' : 'private',
+                    ];
+                    if ($product->track_stock) {
+                        $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
+                    }
+                } elseif (($product->type ?? 'simple') === 'variable') {
+                    // Parent variable product: title/status only; stock+price live on variations.
+                    $url = $this->baseUrl . "products/{$product->woo_product_id}";
+                    $payload = ['name' => $product->name, 'status' => $product->is_active ? 'publish' : 'draft'];
+                } else {
+                    $url = $this->baseUrl . "products/{$product->woo_product_id}";
+                    $payload = [
+                        'name'          => $product->name,
+                        'regular_price' => (string) $product->price,
+                        'sale_price'    => $product->sale_price ? (string) $product->sale_price : '',
+                        'status'        => $product->is_active ? 'publish' : 'draft',
+                    ];
+                    if ($product->track_stock) {
+                        $payload += ['stock_quantity' => (int) $product->stock, 'manage_stock' => true];
+                    }
+                }
+                $response = $this->client()->put($url, $payload);
                 if ($response->successful()) {
                     $updated++;
+                    $product->update(['woo_synced_at' => now()]);
                 } else {
                     $errors[] = "Product #{$product->id}: HTTP " . $response->status();
                 }
@@ -306,8 +341,54 @@ class WooCommerceService
                 $errors[] = "Product #{$product->id}: " . $e->getMessage();
             }
         }
-
         return ['updated' => $updated, 'errors' => $errors];
+    }
+
+    /**
+     * Read-only Woo vs app comparison (no writes either side).
+     * Counts matched / missing / price & stock differences by Woo id.
+     */
+    public function diffReport(int $businessId): array
+    {
+        $woo = [];
+        $page = 1;
+        do {
+            $response = $this->client()->get($this->baseUrl . 'products', [
+                'per_page' => 100, 'page' => $page, 'status' => 'any',
+            ]);
+            if (!$response->successful()) break;
+            $items = $response->json() ?: [];
+            foreach ($items as $wp) {
+                $woo[(int) $wp['id']] = $wp;
+                if (($wp['type'] ?? '') === 'variable') {
+                    $vr = $this->client()->get($this->baseUrl . "products/{$wp['id']}/variations", ['per_page' => 100]);
+                    foreach (($vr->successful() ? $vr->json() : []) ?: [] as $v) $woo[(int) $v['id']] = $v;
+                }
+            }
+            $page++;
+        } while (count($items) === 100 && $page <= 50);
+
+        $local = Product::where('business_id', $businessId)->whereNotNull('woo_product_id')->get()
+            ->keyBy(fn ($p) => (int) $p->woo_product_id);
+        $matched = $priceDiffs = $stockDiffs = 0;
+        foreach ($woo as $id => $wp) {
+            $lp = $local->get($id);
+            if (!$lp) continue;
+            $matched++;
+            $wooPrice = floatval($wp['regular_price'] ?: $wp['price'] ?: 0);
+            if ($wooPrice > 0 && abs($wooPrice - (float) $lp->price) > 0.01) $priceDiffs++;
+            if (isset($wp['stock_quantity']) && $wp['stock_quantity'] !== null
+                && (int) $wp['stock_quantity'] !== (int) $lp->stock) $stockDiffs++;
+        }
+        return [
+            'woo_total'     => count($woo),
+            'local_total'   => Product::where('business_id', $businessId)->count(),
+            'matched'       => $matched,
+            'missing_local' => count($woo) - $matched,
+            'missing_woo'   => $local->keys()->diff(array_keys($woo))->count(),
+            'price_diffs'   => $priceDiffs,
+            'stock_diffs'   => $stockDiffs,
+        ];
     }
 
     // =============================================

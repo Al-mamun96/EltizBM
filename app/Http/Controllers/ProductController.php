@@ -8,6 +8,7 @@ use App\Models\Brand;
 use App\Models\Attribute;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use App\Support\ProductFamily;
 use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
@@ -42,14 +43,28 @@ class ProductController extends Controller
             default => null,
         };
 
-        $products        = $query->paginate(20);
+        $grouped = $request->boolean('grouped');
+        $families = null;
+        if ($grouped) {
+            $all = (clone $query)->orderBy('name')->limit(5000)->get();
+            $groupedFamilies = ProductFamily::group($all);
+            $page = max(1, (int) $request->page);
+            $families = new \Illuminate\Pagination\LengthAwarePaginator(
+                array_slice($groupedFamilies, ($page - 1) * 20, 20),
+                count($groupedFamilies), 20, $page,
+                ['path' => $request->url(), 'query' => $request->query()]
+            );
+            $products = $query->paginate(20);
+        } else {
+            $products = $query->paginate(20);
+        }
         $categories      = Category::where('business_id', $bizId)->orderBy('name')->get();
         $brands          = Brand::where('business_id', $bizId)->orderBy('name')->get();
         $totalProducts   = Product::where('business_id', $bizId)->count();
         $lowStockCount   = Product::where('business_id', $bizId)->whereRaw('stock > 0 AND stock <= low_stock_alert')->count();
         $outOfStockCount = Product::where('business_id', $bizId)->where('stock', '<=', 0)->count();
 
-        return view('products.index', compact('products', 'categories', 'brands', 'totalProducts', 'lowStockCount', 'outOfStockCount'));
+        return view('products.index', compact('products', 'categories', 'brands', 'totalProducts', 'lowStockCount', 'outOfStockCount', 'grouped', 'families'));
     }
 
     public function create()
@@ -360,10 +375,23 @@ class ProductController extends Controller
                 ->with('error', 'WooCommerce not configured. Go to Integrations → WooCommerce to set it up.');
         }
 
-        $type    = $request->type ?? 'products';
+        // Sync page posts sync_type (pull_all/push_all/full/diff); older callers post type.
+        $type    = $request->sync_type ?? $request->type ?? 'products';
         $service = new \App\Services\WooCommerceService($wooSettings);
 
-        if ($type === 'stock') {
+        if ($type === 'diff') {
+            $report = $service->diffReport($bizId);
+            $msg = "Woo vs app: {$report['woo_total']} Woo item(s), {$report['local_total']} app product(s), "
+                 . "{$report['matched']} matched, {$report['missing_local']} missing in app, "
+                 . "{$report['missing_woo']} not in Woo, {$report['price_diffs']} price diff(s), "
+                 . "{$report['stock_diffs']} stock diff(s). Nothing was changed.";
+            return redirect()->route('products.sync')->with('success', $msg);
+        } elseif ($type === 'full') {
+            $pull = $service->syncProductsFromWoo($bizId);
+            $push = $service->pushStockToWoo($bizId);
+            $msg = "Full sync: {$pull['imported']} imported, {$pull['updated']} updated, {$push['updated']} pushed to Woo.";
+            $result = ['errors' => array_merge($pull['errors'], $push['errors'])];
+        } elseif ($type === 'stock' || $type === 'push_all') {
             $result = $service->pushStockToWoo($bizId);
             $msg = "Stock pushed: {$result['updated']} products updated.";
         } else {
@@ -406,35 +434,58 @@ class ProductController extends Controller
         return response()->stream($callback, 200, $headers);
     }
 
-    // AJAX search for POS / order form
+    // AJAX search for POS / order form.
+    // Multi-token: every word must match name/SKU/barcode or a variant's
+    // name/SKU/attributes, so "baseet white 52" finds that variation.
+    // ?grouped=1 returns families with their variations + stock status.
     public function apiSearch(Request $request)
     {
-        $bizId = auth()->user()->business_id;
-        $term  = $request->q;
+        $bizId  = auth()->user()->business_id;
+        $tokens = collect(preg_split('/\s+/', trim((string) $request->q)))
+            ->filter(fn ($t) => mb_strlen($t) >= 2)->take(6)->values();
 
-        $products = Product::where('business_id', $bizId)
-            ->where('is_active', true)
-            ->where(function ($q) use ($term) {
-                $q->where('name', 'like', "%{$term}%")
-                  ->orWhere('sku', 'like', "%{$term}%")
-                  ->orWhere('barcode', $term);
-            })
-            ->select('id', 'name', 'sku', 'barcode', 'price', 'sale_price', 'stock', 'images', 'unit')
-            ->orderBy('name')
-            ->limit(50)
-            ->get()
-            ->map(fn($p) => [
-                'id'       => $p->id,
-                'name'     => $p->name,
-                'sku'      => $p->sku,
-                'barcode'  => $p->barcode,
-                'price'    => $p->current_price,
-                'stock'    => $p->stock,
-                'unit'     => $p->unit,
-                'image'    => $p->images ? Storage::url($p->images[0]) : null,
+        $query = Product::where('business_id', $bizId)->where('is_active', true)->with('variants');
+        foreach ($tokens as $token) {
+            $query->where(function ($q) use ($token) {
+                $q->where('name', 'like', "%{$token}%")
+                  ->orWhere('sku', 'like', "%{$token}%")
+                  ->orWhere('barcode', $token)
+                  ->orWhereHas('variants', fn ($v) => $v->where('name', 'like', "%{$token}%")
+                      ->orWhere('sku', 'like', "%{$token}%")
+                      ->orWhere('attributes', 'like', "%{$token}%"));
+            });
+        }
+        $products = $query->orderBy('name')->limit(200)->get();
+
+        $row = fn ($p) => [
+            'id' => $p->id, 'name' => $p->name, 'sku' => $p->sku, 'barcode' => $p->barcode,
+            'price' => $p->current_price, 'cost_price' => (float) ($p->cost_price ?? 0),
+            'stock' => $p->effectiveStock(),
+            'stock_status' => $p->stockStatus(),
+            'family' => ProductFamily::baseName($p->name),
+            'label' => ProductFamily::variationLabel($p->name),
+            'unit' => $p->unit,
+            'image' => $p->images ? (str_starts_with($p->images[0], 'http') ? $p->images[0] : Storage::url($p->images[0])) : null,
+            'variants' => $p->variants->map(fn ($v) => [
+                'id' => $v->id, 'name' => $v->name, 'sku' => $v->sku,
+                'price' => $v->price ?? $p->current_price,
+                'stock' => $p->stockForVariant($v),
+                'stock_status' => $p->variantStockStatus($v),
+            ])->values(),
+        ];
+
+        if ($request->boolean('grouped')) {
+            $families = collect(ProductFamily::group($products))->map(fn ($f) => [
+                'family' => $f['name'],
+                'variation_count' => $f['variation_count'],
+                'total_stock' => $f['total_stock'],
+                'in_stock_count' => $f['in_stock_count'],
+                'price_min' => $f['price_min'], 'price_max' => $f['price_max'],
+                'variations' => $f['products']->map($row)->values(),
             ]);
-
-        return response()->json($products);
+            return response()->json($families);
+        }
+        return response()->json($products->take(50)->map($row)->values());
     }
 
     // ── Import Page ───────────────────────────────────────────

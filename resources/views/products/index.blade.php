@@ -62,6 +62,10 @@
                 <option value="out"  {{ request('stock') === 'out'  ? 'selected' : '' }}>Out of Stock</option>
                 <option value="in"   {{ request('stock') === 'in'   ? 'selected' : '' }}>In Stock</option>
             </select>
+            <label class="flex items-center gap-1.5 text-xs text-gray-600 dark:text-slate-300 px-2">
+                <input type="checkbox" name="grouped" value="1" {{ request('grouped') ? 'checked' : '' }} class="rounded border-gray-300 text-primary-600">
+                Group variations
+            </label>
             <button type="submit" class="px-3 py-2 bg-primary-600 text-white text-sm rounded-lg hover:bg-primary-700 transition-colors">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2a1 1 0 01-.293.707L13 13.414V19a1 1 0 01-.553.894l-4 2A1 1 0 017 21v-7.586L3.293 6.707A1 1 0 013 6V4z"/>
@@ -86,6 +90,41 @@
         <p class="text-xs text-gray-500 dark:text-slate-400">Out of Stock</p>
     </div>
 </div>
+
+@if(!empty($grouped) && $families)
+<div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 overflow-hidden mb-4">
+    <div class="px-4 py-3 border-b border-gray-100 dark:border-slate-700 text-sm font-semibold text-gray-900 dark:text-white">
+        {{ $families->total() }} product families (variations grouped, data unchanged)
+    </div>
+    @forelse($families as $fam)
+    <details class="border-b border-gray-50 dark:border-slate-700 last:border-0">
+        <summary class="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/30">
+            <span class="text-sm font-medium text-gray-900 dark:text-white truncate">{{ $fam['name'] }}</span>
+            <span class="text-xs flex-shrink-0 {{ $fam['total_stock'] > 0 ? 'text-green-600' : 'text-red-500' }}">
+                {{ $fam['variation_count'] }} variation · {{ $fam['in_stock_count'] }} in stock · Total: {{ $fam['total_stock'] }}
+                @if($fam['price_min']) · ৳{{ $fam['price_min'] }}@if($fam['price_max'] != $fam['price_min'])–{{ $fam['price_max'] }}@endif @endif
+            </span>
+        </summary>
+        <div class="px-4 pb-3 space-y-1">
+            @foreach($fam['products'] as $vp)
+            <div class="flex items-center justify-between text-xs py-1 border-t border-gray-50 dark:border-slate-700/50">
+                <a href="{{ route('products.show', $vp) }}" class="text-gray-700 dark:text-slate-200 hover:underline truncate">
+                    {{ \App\Support\ProductFamily::variationLabel($vp->name) ?: $vp->name }}
+                    <span class="text-gray-400">{{ $vp->sku }}</span>
+                </a>
+                <span class="{{ $vp->stock > 0 ? 'text-green-600' : 'text-red-500' }} flex-shrink-0">
+                    ৳{{ $vp->current_price }} · {{ $vp->stock > 0 ? 'Stock: '.$vp->stock : 'Out of stock' }}
+                </span>
+            </div>
+            @endforeach
+        </div>
+    </details>
+    @empty
+    <p class="px-4 py-8 text-center text-sm text-gray-400">No products found</p>
+    @endforelse
+    @if($families->hasPages())<div class="px-4 py-3">{{ $families->links() }}</div>@endif
+</div>
+@endif
 
 {{-- Products Table --}}
 <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 overflow-hidden">

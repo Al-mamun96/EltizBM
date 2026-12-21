@@ -234,32 +234,37 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/>
                         </svg>
                         <input type="text" id="productSearch"
-                               placeholder="Search product by name, SKU or barcode..."
+                               placeholder="Search product / size / colour / SKU... e.g. baseet white 52"
                                autocomplete="off"
                                class="w-full pl-9 pr-3 py-2.5 text-sm border border-gray-200 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500"
                                @input="searchProduct($event.target.value)">
 
                         <div x-show="productResults.length > 0" x-cloak
-                             class="absolute z-20 top-full left-0 right-0 mt-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden max-h-64 overflow-y-auto">
-                            <template x-for="p in productResults" :key="p.id">
-                                <div @click="addToCart(p)"
-                                     class="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-slate-700 cursor-pointer border-b border-gray-50 dark:border-slate-700 last:border-0">
-                                    <div class="w-8 h-8 rounded-lg bg-gray-100 dark:bg-slate-700 flex-shrink-0 overflow-hidden">
-                                        <img x-show="p.image" :src="p.image" class="w-full h-full object-cover">
-                                        <div x-show="!p.image" class="w-full h-full flex items-center justify-center">
-                                            <svg class="w-4 h-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
+                             class="absolute z-20 top-full left-0 right-0 mt-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden max-h-80 overflow-y-auto">
+                            <template x-for="fam in productResults" :key="fam.family">
+                                <div class="border-b border-gray-100 dark:border-slate-700 last:border-0">
+                                    <div class="flex items-center justify-between px-4 py-2 bg-gray-50 dark:bg-slate-700/50">
+                                        <p class="text-sm font-semibold text-gray-900 dark:text-white truncate" x-text="fam.family"></p>
+                                        <span class="text-xs flex-shrink-0" :class="fam.total_stock > 0 ? 'text-green-600' : 'text-red-500'"
+                                              x-text="fam.variation_count + ' variation · ' + (fam.total_stock > 0 ? 'Total stock: ' + fam.total_stock : 'Out of stock')"></span>
+                                    </div>
+                                    <template x-for="p in fam.variations" :key="p.id">
+                                        <div @click="p.stock > 0 && addToCart(p)"
+                                             class="flex items-center gap-3 px-4 py-2 hover:bg-gray-50 dark:hover:bg-slate-700 border-b border-gray-50 dark:border-slate-700/50 last:border-0"
+                                             :class="p.stock > 0 ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'">
+                                            <span class="text-xs font-medium px-2 py-1 rounded-md bg-primary-50 dark:bg-slate-700 text-primary-700 dark:text-slate-200 flex-shrink-0"
+                                                  x-text="p.label || p.name"></span>
+                                            <div class="flex-1 min-w-0">
+                                                <p class="text-xs truncate" :class="p.stock <= 0 ? 'text-red-500' : 'text-gray-500 dark:text-slate-400'"
+                                                   x-text="(p.sku ? p.sku + ' · ' : '') + (p.stock <= 0 ? 'Out of stock' : 'Stock: ' + p.stock)"></p>
+                                            </div>
+                                            <template x-if="cart.some(i => i.product_id === p.id)">
+                                                <span class="text-xs font-medium text-green-600 flex-shrink-0"
+                                                      x-text="'✓ ' + cart.find(i => i.product_id === p.id).qty"></span>
+                                            </template>
+                                            <span class="text-sm font-semibold text-gray-900 dark:text-white flex-shrink-0" x-text="'৳' + p.price"></span>
                                         </div>
-                                    </div>
-                                    <div class="flex-1 min-w-0">
-                                        <p class="text-sm font-medium text-gray-900 dark:text-white truncate" x-text="p.name"></p>
-                                        <p class="text-xs" :class="p.stock <= 0 ? 'text-red-500' : 'text-gray-400 dark:text-slate-500'"
-                                           x-text="'SKU: ' + (p.sku || 'N/A') + ' · ' + (p.stock <= 0 ? 'Out of stock' : 'Stock: ' + p.stock)"></p>
-                                    </div>
-                                    <template x-if="cart.some(i => i.product_id === p.id)">
-                                        <span class="text-xs font-medium text-green-600 dark:text-green-400 flex-shrink-0"
-                                              x-text="'✓ ' + cart.find(i => i.product_id === p.id).qty"></span>
                                     </template>
-                                    <span class="text-sm font-semibold text-gray-900 dark:text-white flex-shrink-0" x-text="'৳' + p.price"></span>
                                 </div>
                             </template>
                         </div>
@@ -525,7 +530,7 @@ get stockProblem() {
             clearTimeout(this.searchTimeout);
             if (q.length < 2) { this.productResults = []; return; }
             this.searchTimeout = setTimeout(async () => {
-                const res = await fetch(`/api/products/search?q=${encodeURIComponent(q)}`);
+                const res = await fetch(`/api/products/search?grouped=1&q=${encodeURIComponent(q)}`);
                 this.productResults = await res.json();
             }, 300);
         },
