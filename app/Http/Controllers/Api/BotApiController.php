@@ -64,7 +64,7 @@ class BotApiController extends Controller
         }
 
         // Backward compatible: `limit` still works; page/per_page add paging.
-        $perPage = min(max((int) $request->query('per_page', $request->query('limit', 10)), 1), 100);
+        $perPage = min(max((int) $request->query('per_page', $request->query('limit', 10)), 1), 500);
         $page = max((int) $request->query('page', 1), 1);
         $total = (clone $query)->count();
         $products = $query->orderByDesc('id')->forPage($page, $perPage)->get();

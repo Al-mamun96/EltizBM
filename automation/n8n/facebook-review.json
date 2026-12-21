@@ -86,7 +86,7 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "https://app.leen.com.bd/api/v1/bot/products?per_page=100",
+        "url": "https://app.leen.com.bd/api/v1/bot/products?per_page=500",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -376,7 +376,7 @@
       "id": "0fccc9f6-f13d-42f0-b13e-c3f1e19508c3",
       "name": "Extract image",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 2,
+      "typeVersion": 4.2,
       "position": [
         1540,
         -160
@@ -435,7 +435,7 @@
       "id": "d199266c-7287-49c1-b901-583929d26d69",
       "name": "Download voice",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 2,
+      "typeVersion": 4.2,
       "position": [
         1540,
         160
@@ -518,7 +518,7 @@
       "id": "9cf045b7-e878-4d25-894d-88b575ffee78",
       "name": "Transcribe voice",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 2,
+      "typeVersion": 4.2,
       "position": [
         2200,
         160
