@@ -20,7 +20,30 @@ test('workflow is inactive, has no send endpoint, and disables saved execution d
 
 test('fenced valid JSON is accepted without allowing arbitrary surrounding prose',()=>{const valid=JSON.stringify({decision:'review',draft:'116 taka',reason:'Explicit product',confidence:0.9});assert.equal(parse(prepare(),'```json\n'+valid+'\n```').decision,'review');assert.equal(parse(prepare(),'Here is the answer: '+valid).decision,'handover');});
 test('truncated output is never accepted even if its prefix parses',()=>{const p=prepare();const d=run('Validate draft',{choices:[{finish_reason:'length',message:{content:JSON.stringify({decision:'review',draft:'116 taka',reason:'test',confidence:1})}}]},{'Prepare draft request':p});assert.equal(d.decision,'handover');assert.match(d.reason,/truncated/);});
-test('request requires supported structured output',()=>{const p=prepare();assert.equal(p.request.response_format.type,'json_schema');assert.equal(p.request.response_format.json_schema.strict,true);assert.equal(p.request.provider.require_parameters,true);});
+test('request requires supported structured output',()=>{const p=prepare();assert.equal(p.request.response_format.type,'json_schema');assert.equal(p.request.response_format.json_schema.strict,true);assert.equal(p.request.provider.require_parameters,true);assert.equal(p.request.max_tokens,2500);assert.equal(p.request.reasoning.effort,'low');assert.equal(p.request.reasoning.exclude,true);});
+test('misspelled Banglish product name fuzzy-matches and verifies',()=>{
+  const catalog=[
+    {id:1,name:'Al-Baseet Jubba',sku:'ABJ-1',current_price:2450,in_stock:true,stock_status:'in_stock',variants:[]},
+    {id:2,name:'Al-Arab Elite Jubba',sku:'AAE-1',current_price:3200,in_stock:true,stock_status:'in_stock',variants:[]},
+    {id:3,name:'Rayyan Classic Panjabi',sku:'RCP-1',current_price:1850,in_stock:true,stock_status:'in_stock',variants:[]},
+  ];
+  for(const text of ['Al basser jubba koto','al baset dam koto?','ALBASEET price','rayan panjabi ache?']){
+    const p=prepare(text,catalog);
+    const user=JSON.parse(p.request.messages[1].content);
+    assert.ok(user.candidates.length>=1,text);
+    assert.equal(p.product_verified,true,text);
+  }
+  const p=prepare('Al basser jubba koto',catalog);
+  assert.equal(JSON.parse(p.request.messages[1].content).candidates[0].name,'Al-Baseet Jubba');
+});
+test('generic or ambiguous fuzzy matches stay unverified',()=>{
+  const catalog=[
+    {id:1,name:'Al-Baseet Jubba',sku:'ABJ-1',current_price:2450,in_stock:true,variants:[]},
+    {id:2,name:'Al-Arab Elite Jubba',sku:'AAE-1',current_price:3200,in_stock:true,variants:[]},
+  ];
+  assert.equal(prepare('jubba koto?',catalog).product_verified,false);
+  assert.equal(prepare('dam koto bhai',catalog).product_verified,false);
+});
 
 test('batch claim expands to one item per event',()=>{
   const code=fs.readFileSync(path.join(root,'expand-events.js'),'utf8');
