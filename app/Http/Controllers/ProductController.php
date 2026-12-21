@@ -19,12 +19,15 @@ class ProductController extends Controller
         $bizId = auth()->user()->business_id;
 
         $query = Product::where('business_id', $bizId)
-            ->with(['category', 'brand'])
+            ->with(['category', 'brand', 'variants'])
             ->orderByDesc('created_at');
 
-        // Search: full term + separator-split parts, so SKU shorthand
-        // like "w50/21" matches SKU/name/variant SKU. Exact SKU first.
-        if ($search = trim((string) $request->search)) {
+        // Search pre-filter: expanded terms (colour-initial shorthand
+        // "w50/21" -> white, 50/21, 50, 21). ProductSearch::score then
+        // strictly filters/ranks below, so loose LIKE hits (letter "w"
+        // inside "Wear", "21" inside a longer number) never show.
+        $search = trim((string) $request->search);
+        if ($search !== '') {
             $terms = array_unique(array_merge([$search], ProductSearch::terms($search)));
             $query->where(function ($q) use ($terms) {
                 foreach ($terms as $term) {
@@ -33,11 +36,10 @@ class ProductController extends Controller
                       ->orWhere('sku', 'like', $like)
                       ->orWhere('barcode', 'like', $like)
                       ->orWhereHas('variants', fn ($v) => $v->where('sku', 'like', $like)
-                          ->orWhere('name', 'like', $like));
+                          ->orWhere('name', 'like', $like)
+                          ->orWhere('attributes', 'like', $like));
                 }
-            })->reorder()->orderByRaw('CASE WHEN LOWER(sku) = ? THEN 0 WHEN LOWER(sku) LIKE ? THEN 1 ELSE 2 END',
-                [mb_strtolower($search), '%' . ProductSearch::likeEscape(mb_strtolower($search)) . '%'])
-              ->orderByDesc('created_at');
+            });
         }
 
         // Category filter
@@ -55,15 +57,37 @@ class ProductController extends Controller
 
         $grouped = $request->boolean('grouped');
         $families = null;
-        if ($grouped) {
+        $page = max(1, (int) $request->page);
+        $paginate = fn ($items, $total) => new \Illuminate\Pagination\LengthAwarePaginator(
+            $items, $total, 20, $page,
+            ['path' => $request->url(), 'query' => $request->query()]
+        );
+        if ($search !== '') {
+            // Strict score filter + ranking (exact colour+size first).
+            $ranked = $query->limit(5000)->get()
+                ->map(fn ($p) => ['p' => $p, 'score' => ProductSearch::score($p, $search)])
+                ->filter(fn ($x) => $x['score'] > 0)
+                ->sortBy([['score', 'desc'], fn ($a, $b) => strcasecmp($a['p']->name, $b['p']->name)])
+                ->map(fn ($x) => $x['p'])->values();
+            $products = $paginate($ranked->slice(($page - 1) * 20, 20)->values(), $ranked->count());
+            if ($grouped) {
+                $groupedFamilies = ProductFamily::group($ranked);
+                // Family containing the best match first; keep ranking
+                // order of variations inside each family.
+                foreach ($groupedFamilies as &$f) {
+                    $f['products'] = $f['products']
+                        ->sortBy(fn ($p) => $ranked->search(fn ($x) => $x->id === $p->id))->values();
+                }
+                unset($f);
+                usort($groupedFamilies, fn ($a, $b) =>
+                    $ranked->search(fn ($x) => $x->id === $a['products']->first()->id)
+                    <=> $ranked->search(fn ($x) => $x->id === $b['products']->first()->id));
+                $families = $paginate(array_slice($groupedFamilies, ($page - 1) * 20, 20), count($groupedFamilies));
+            }
+        } elseif ($grouped) {
             $all = (clone $query)->orderBy('name')->limit(5000)->get();
             $groupedFamilies = ProductFamily::group($all);
-            $page = max(1, (int) $request->page);
-            $families = new \Illuminate\Pagination\LengthAwarePaginator(
-                array_slice($groupedFamilies, ($page - 1) * 20, 20),
-                count($groupedFamilies), 20, $page,
-                ['path' => $request->url(), 'query' => $request->query()]
-            );
+            $families = $paginate(array_slice($groupedFamilies, ($page - 1) * 20, 20), count($groupedFamilies));
             $products = $query->paginate(20);
         } else {
             $products = $query->paginate(20);

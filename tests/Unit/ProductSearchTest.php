@@ -10,42 +10,76 @@ class ProductSearchTest extends TestCase
         return (object) ['name' => $name, 'sku' => $sku, 'barcode' => null, 'variants' => $variants];
     }
 
-    public function test_exact_sku_with_slash_ranks_highest(): void
+    /** Real record: colour/size live in the name, SKU is unrelated. */
+    private function alBaseetWhite()
     {
-        $exact = $this->product('Al Baseet Arabian Jubba - White / 50', 'w50/21');
-        $partial = $this->product('Al Baseet Arabian Jubba - White / 50', 'ALB-W50/21-X');
+        return $this->product('Al Baseet Arabian Jubba White - 50 / 21', 'VAR-761');
+    }
+
+    public function test_colour_initial_shorthand_matches_name_not_sku(): void
+    {
+        $this->assertGreaterThan(0, ProductSearch::score($this->alBaseetWhite(), 'w50/21'));
+        $this->assertGreaterThan(0, ProductSearch::score($this->alBaseetWhite(), 'W50/21'));
+    }
+
+    public function test_shorthand_ranks_exact_colour_size_first(): void
+    {
+        $white = $this->alBaseetWhite();
+        $black = $this->product('Al Baseet Arabian Jubba Black - 50 / 21', 'VAR-762');
+        $whiteWrongSize = $this->product('Al Baseet Arabian Jubba White - 52 / 22', 'VAR-763');
+        $wear = $this->product('Safa Wear Arabian Jubba Ash - 50 / 21', 'VAR-764');
+
+        // w = white: black/ash same-size and white wrong-size excluded.
+        $this->assertSame(0, ProductSearch::score($black, 'w50/21'));
+        $this->assertSame(0, ProductSearch::score($whiteWrongSize, 'w50/21'));
+        $this->assertSame(0, ProductSearch::score($wear, 'w50/21'));
+
+        // b = black.
+        $this->assertGreaterThan(0, ProductSearch::score($black, 'b50/21'));
+        $this->assertSame(0, ProductSearch::score($white, 'b50/21'));
+
+        // Among white 50/21 families the exact match scores equally and
+        // alphabetical tie-break puts Al Baseet first.
+        $otherWhite = $this->product('Rayaan Classic Jubba White - 50 / 21', 'VAR-765');
+        $ranked = collect([$otherWhite, $white])
+            ->sortBy([fn ($p) => -ProductSearch::score($p, 'w50/21'),
+                      fn ($a, $b) => strcasecmp($a->name, $b->name)])->values();
+        $this->assertSame('VAR-761', $ranked[0]->sku);
+    }
+
+    public function test_loose_substring_matches_are_rejected(): void
+    {
+        // "21" inside a longer number, "w" inside Wear: no match.
+        $p = $this->product('Safa Wear Arabian Jubba White - 52 / 121', 'VAR-2100');
+        $this->assertSame(0, ProductSearch::score($p, 'w50/21'));
+        $this->assertSame(0, ProductSearch::score($this->alBaseetWhite(), 'baseet 5'));
+        $this->assertSame(0, ProductSearch::score($this->alBaseetWhite(), 'rayyan'));
+    }
+
+    public function test_exact_sku_still_ranks_highest(): void
+    {
+        $exact = $this->product('Some Product', 'w50/21');
         $this->assertSame(1000, ProductSearch::score($exact, 'w50/21'));
-        $this->assertGreaterThan(0, ProductSearch::score($partial, 'w50/21'));
-        $this->assertGreaterThan(ProductSearch::score($partial, 'w50/21'), ProductSearch::score($exact, 'w50/21'));
+        $this->assertGreaterThan(
+            ProductSearch::score($this->alBaseetWhite(), 'w50/21'),
+            ProductSearch::score($exact, 'w50/21'));
+        $this->assertGreaterThan(0, ProductSearch::score($this->alBaseetWhite(), 'VAR-761'));
     }
 
-    public function test_sku_substring_and_separator_variants_match(): void
+    public function test_name_tokens_still_match(): void
     {
-        foreach (['ALB-W50/21', 'ALB-W-50/21', 'W 50/21', 'w5021'] as $sku) {
-            $p = $this->product('Al Baseet Arabian Jubba - White / 50', $sku);
-            $this->assertGreaterThan(0, ProductSearch::score($p, 'w50/21'), "SKU {$sku} should match w50/21");
-        }
+        $this->assertGreaterThan(0, ProductSearch::score($this->alBaseetWhite(), 'baseet white 50'));
+        $this->assertGreaterThan(0, ProductSearch::score($this->alBaseetWhite(), 'baseet 50/21'));
+        $this->assertSame(0, ProductSearch::score($this->alBaseetWhite(), 'baseet black'));
     }
 
-    public function test_variant_sku_matches(): void
+    public function test_terms_expand_colour_initial_for_candidate_fetch(): void
     {
-        $p = $this->product('Al Baseet Arabian Jubba', 'ALB', [
-            (object) ['name' => 'White / 50', 'sku' => 'w50/21', 'attributes' => null],
-        ]);
-        $this->assertSame(1000, ProductSearch::score($p, 'W50/21'));
-    }
-
-    public function test_name_tokens_still_match_and_unrelated_does_not(): void
-    {
-        $p = $this->product('Al Baseet Arabian Jubba - White / 52', 'ALB-W52');
-        $this->assertGreaterThan(0, ProductSearch::score($p, 'baseet white 52'));
-        $this->assertSame(0, ProductSearch::score($p, 'rayyan black'));
-    }
-
-    public function test_terms_include_sku_parts(): void
-    {
-        $this->assertContains('w50/21', ProductSearch::terms('w50/21'));
-        $this->assertContains('w50', ProductSearch::terms('w50/21'));
-        $this->assertContains('21', ProductSearch::terms('w50/21'));
+        $terms = ProductSearch::terms('w50/21');
+        $this->assertContains('white', $terms);
+        $this->assertContains('50/21', $terms);
+        $this->assertContains('50', $terms);
+        $this->assertContains('21', $terms);
+        $this->assertContains('black', ProductSearch::terms('b50/21'));
     }
 }
