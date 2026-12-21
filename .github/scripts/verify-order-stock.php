@@ -33,6 +33,11 @@ foreach ($strict_tables as $table) {
             if ($hasSource) hash_update($locationHash, json_encode([$row->id, $row->warehouse_id], JSON_THROW_ON_ERROR));
             unset($data['warehouse_id']);
         }
+        if ($table === 'products') {
+            // Additive opt-in column from the variant-stock migration. It must
+            // arrive as false for every existing product; verified below.
+            unset($data['track_variant_stock']);
+        }
         ksort($data);
         hash_update($hash, json_encode($data, JSON_THROW_ON_ERROR));
         $count++;
@@ -44,9 +49,13 @@ foreach (Illuminate\Support\Facades\DB::table('warehouses')->orderBy('id')->curs
 }
 $snapshot['warehouses'] = ['rows' => count($warehouse_ids)];
 $locations = $hasSource ? hash_final($locationHash) : null;
+$optIns = Illuminate\Support\Facades\Schema::hasColumn('products', 'track_variant_stock')
+    ? Illuminate\Support\Facades\DB::table('products')->where('track_variant_stock', true)->count()
+    : 0;
 if ($mode === 'before') {
     $snapshot['_locations'] = $locations;
     $snapshot['_warehouse_ids'] = $warehouse_ids;
+    $snapshot['_track_variant_stock_opt_ins'] = $optIns;
     file_put_contents($path, json_encode($snapshot, JSON_THROW_ON_ERROR));
     chmod($path, 0600);
     echo "Order and stock data fingerprint captured privately\n";
@@ -55,7 +64,8 @@ if ($mode === 'before') {
 $previous = json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
 $previousLocations = $previous['_locations'];
 $previousWarehouseIds = $previous['_warehouse_ids'];
-unset($previous['_locations'], $previous['_warehouse_ids']);
+$previousOptIns = $previous['_track_variant_stock_opt_ins'] ?? 0;
+unset($previous['_locations'], $previous['_warehouse_ids'], $previous['_track_variant_stock_opt_ins']);
 foreach ($strict_tables as $table) {
     if (($snapshot[$table] ?? null) !== ($previous[$table] ?? null)) {
         verification_failed("{$table} data changed during migration");
@@ -66,6 +76,9 @@ $missing = array_diff($previousWarehouseIds, $warehouse_ids);
 if ($missing || count($warehouse_ids) < count($previousWarehouseIds)) {
     verification_failed('Warehouse rows were removed during migration');
 }
+// Migration must not auto-enable variant stock for any existing product,
+// and opt-ins must not change during the maintenance window.
+if ($optIns !== $previousOptIns) verification_failed('Variant stock opt-ins changed during migration');
 if (!Illuminate\Support\Facades\Schema::hasColumn('orders', 'warehouse_id')) verification_failed('Order source column missing');
 if ($previousLocations !== null && $locations !== $previousLocations) verification_failed('Existing order source changed');
 if ($previousLocations === null && App\Models\Order::withTrashed()->whereNotNull('warehouse_id')->exists()) verification_failed('Historical order source was unexpectedly changed');
