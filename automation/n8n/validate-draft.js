@@ -18,5 +18,17 @@ try {
  }
 } catch (_) {}
 if (p.media_failed) { result.decision='handover'; result.draft=''; result.confidence=0; result.reason=p.media_failure_reason || 'Customer media could not be read automatically.'; }
+// Never leave an unmapped/unclear event stuck with an empty draft: when the
+// AI failed, was truncated, or the product is unverified and no draft came
+// back, hand the human a safe clarifying question to approve instead. It
+// asks which product (name/photo/screenshot) plus colour/size and invents
+// no price, stock or policy. Media failures stay empty (human reads media).
+if (!p.media_failed && !result.draft.trim()) {
+  result.decision='handover';
+  result.draft = p.product_verified && p.product_name
+    ? 'আসসালামু আলাইকুম! '+p.product_name+' সম্পর্কে বিস্তারিত জানাতে আপনার পছন্দের কালার ও সাইজটি জানাবেন কি?'
+    : 'আসসালামু আলাইকুম! আপনি কোন প্রোডাক্টটির কথা বলছেন, অনুগ্রহ করে প্রোডাক্টের নাম অথবা ছবি/স্ক্রিনশট পাঠাবেন কি? সাথে পছন্দের কালার ও সাইজ জানালে আমরা বিস্তারিত জানাতে পারব।';
+  result.reason=(result.reason+' Safe clarifying draft added for human approval.').trim();
+}
 result.reason=result.reason.slice(0,500);
 return [{json:{event_id:p.event_id,lease_token:p.lease_token,media_transcript:p.media_transcript || '',...result}}];

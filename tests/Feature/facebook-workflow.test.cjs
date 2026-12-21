@@ -153,3 +153,33 @@ test('transcription preparation caps size and builds base64 request',async()=>{
   const big=await exec({mimeType:'audio/mp4',fileSize:11*1024*1024},Buffer.from('test'));
   assert.equal(big[0].json.media_ready,false);
 });
+
+test('unmapped or truncated events get a safe clarifying fallback draft',()=>{
+  const catalog=[{id:1,name:'Al-Baseet Jubba',sku:'ABJ-1',current_price:2450,in_stock:true,variants:[]}];
+  const unmapped=prepare('Size sob hobe?',catalog);
+  assert.equal(unmapped.product_verified,false);
+  const truncated=run('Validate draft',{choices:[{finish_reason:'length',message:{content:'partial'}}]},{'Prepare draft request':unmapped});
+  assert.equal(truncated.decision,'handover');
+  assert.match(truncated.draft,/ছবি\/স্ক্রিনশট/);
+  assert.match(truncated.draft,/কালার ও সাইজ/);
+  const invalid=parse(unmapped,'not json');
+  assert.equal(invalid.decision,'handover');
+  assert.ok(invalid.draft.trim().length>0);
+  const emptyDraft=parse(unmapped,JSON.stringify({decision:'handover',draft:'',reason:'unclear',confidence:0.4}));
+  assert.ok(emptyDraft.draft.trim().length>0);
+  // Media failure stays empty for human media review.
+  const mediaFailed={...unmapped,media_failed:true,media_failure_reason:'voice unreadable'};
+  const mf=run('Validate draft',{choices:[{message:{content:'x'}}]},{'Prepare draft request':mediaFailed});
+  assert.equal(mf.draft,'');
+  // Prompt tells the model to draft a clarifying question, never empty.
+  assert.match(unmapped.request.messages[0].content,/clarifying question/);
+});
+test('post caption gives unmapped comment product context',()=>{
+  const catalog=[{id:1,name:'Al-Baseet Jubba',sku:'ABJ-1',current_price:2450,in_stock:true,variants:[]}];
+  const withCaption={...claim,event:{...claim.event,payload:{text:'Size sob hobe?',post_id:'123_456',post_text:'Al-Baseet Jubba ekhon available, order korun'}}};
+  const p=run('Prepare draft request',{},{'Loop events':withCaption,'Read settings':config,'Read catalog':{data:catalog},'Merge media':{...noMedia,effective_text:'Size sob hobe?'}});
+  assert.equal(p.product_verified,true);
+  assert.equal(p.product_name,'Al-Baseet Jubba');
+  const user=JSON.parse(p.request.messages[1].content);
+  assert.match(user.post_text,/Al-Baseet/);
+});

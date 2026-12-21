@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Jobs\NotifyN8nFacebookEvent;
 use App\Models\BusinessAutomation;
 use App\Models\FacebookInboxEvent;
+use App\Services\FacebookPageConnection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -105,6 +106,8 @@ class FacebookWebhookController extends Controller
             }
         });
 
+        $this->enrichCommentPostText(array_filter($created));
+
         // Near-real-time push to the configured n8n workflow; the minute
         // poll in the workflow remains the fallback if this is not set up.
         foreach (array_filter($created) as [$businessId, $eventId]) {
@@ -112,6 +115,45 @@ class FacebookWebhookController extends Controller
         }
 
         return response()->json(['received' => true]);
+    }
+
+    /**
+     * Attach the commented post's caption (post_text) to newly stored
+     * comment events so unmapped posts still give the draft model product
+     * context. Fail-open and cached per post within the request; runs
+     * before the n8n push so the claimed payload already carries it.
+     *
+     * @param  array<int, array{0:int,1:int}>  $created
+     */
+    private function enrichCommentPostText(array $created): void
+    {
+        $cache = [];
+        foreach ($created as [$businessId, $eventId]) {
+            try {
+                $event = FacebookInboxEvent::where('business_id', $businessId)->whereKey($eventId)->first();
+                if (! $event || $event->kind !== 'comment') {
+                    continue;
+                }
+                $postId = (string) ($event->payload['post_id'] ?? '');
+                if ($postId === '' || ! empty($event->payload['post_text'])) {
+                    continue;
+                }
+                $key = $businessId.'|'.$postId;
+                if (! array_key_exists($key, $cache)) {
+                    $record = BusinessAutomation::where('business_id', $businessId)->first();
+                    $token = (string) ($record->secrets['facebook_page_token'] ?? '');
+                    $cache[$key] = $token !== '' ? app(FacebookPageConnection::class)->postText($postId, $token) : '';
+                }
+                if ($cache[$key] !== '') {
+                    $payload = $event->payload;
+                    $payload['post_text'] = $cache[$key];
+                    $event->update(['payload' => $payload]);
+                }
+            } catch (\Throwable) {
+                // Caption enrichment must never break webhook intake.
+                continue;
+            }
+        }
     }
 
     /**

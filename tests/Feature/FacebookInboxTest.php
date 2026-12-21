@@ -89,6 +89,24 @@ class FacebookInboxTest extends TestCase
         $this->assertDatabaseCount('facebook_inbox_events', 2);
     }
 
+    public function test_comment_post_caption_is_attached_and_claimed(): void
+    {
+        Http::fake(['graph.facebook.com/*' => Http::response(['id' => '1234_555', 'message' => 'Al-Baseet Jubba available now'])]);
+        $this->deliver(['object' => 'page', 'entry' => [['id' => '1234', 'changes' => [['field' => 'feed', 'value' => ['item' => 'comment', 'verb' => 'add', 'comment_id' => 'c9', 'post_id' => '1234_555', 'message' => 'Size sob hobe?', 'from' => ['id' => '999']]]]]]])->assertOk();
+        $this->assertSame('Al-Baseet Jubba available now', FacebookInboxEvent::firstOrFail()->payload['post_text']);
+        $claim = $this->claim()->assertOk()->json();
+        $this->assertSame('Al-Baseet Jubba available now', $claim['event']['payload']['post_text']);
+    }
+
+    public function test_comment_caption_fetch_fails_open(): void
+    {
+        Http::fake(['graph.facebook.com/*' => Http::response(['error' => ['message' => 'nope']], 400)]);
+        $this->deliver(['object' => 'page', 'entry' => [['id' => '1234', 'changes' => [['field' => 'feed', 'value' => ['item' => 'comment', 'verb' => 'add', 'comment_id' => 'c10', 'post_id' => '1234_556', 'message' => 'Dam koto?', 'from' => ['id' => '999']]]]]]])->assertOk();
+        $event = FacebookInboxEvent::firstOrFail();
+        $this->assertSame('queued', $event->status);
+        $this->assertEmpty($event->payload['post_text'] ?? null);
+    }
+
     public function test_claim_is_leased_and_draft_does_not_send_messages(): void
     {
         $this->deliver($this->body());

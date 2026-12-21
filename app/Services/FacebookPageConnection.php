@@ -148,6 +148,35 @@ class FacebookPageConnection
         }
     }
 
+    /**
+     * Caption text of a Page post, so comments on unmapped posts still carry
+     * product context. Fail-open: any error returns '' and the comment is
+     * processed exactly as before. The caption is untrusted content; it is
+     * only ever passed to the draft model as data. Token never logged.
+     */
+    public function postText(string $postId, string $token): string
+    {
+        if (! preg_match('/^\d{1,32}(_\d{1,32})?$/', $postId) || $token === ''
+            || ! preg_match('/^v\d+\.\d+$/', (string) config('services.facebook.version'))) {
+            return '';
+        }
+        try {
+            $response = Http::acceptJson()->withToken($token)->connectTimeout(2)->timeout(3)->withoutRedirecting()
+                ->get('https://graph.facebook.com/'.config('services.facebook.version').'/'.$postId, [
+                    'fields' => 'message,story',
+                    'appsecret_proof' => hash_hmac('sha256', $token, (string) config('services.facebook.client_secret')),
+                ]);
+        } catch (\Throwable) {
+            return '';
+        }
+        if (! $response->successful() || ! is_array($response->json()) || isset($response->json()['error'])) {
+            return '';
+        }
+        $text = trim((string) ($response->json('message') ?: $response->json('story') ?: ''));
+
+        return mb_substr($text, 0, 2000);
+    }
+
     public function verifyPage(string $id, string $token): array
     {
         if (! ctype_digit($id)) {
