@@ -2,7 +2,7 @@
 @section('title','Facebook product rules')
 @section('content')
 <div class="max-w-4xl mx-auto space-y-5">
-<a href="{{ route('settings.facebook.inbox') }}">&larr; Review inbox</a>
+<a href="{{ route('settings.automation') }}">&larr; Automation settings</a>
 <h1 class="text-xl font-semibold">Facebook Ad / Post product rules</h1>
 <p>Link a numeric Ad ID or Page Post ID to one ERP product. Automatic replies use the current ERP price and stock only. Other questions remain for human review.</p>
 @if(session('success'))<p>{{ session('success') }}</p>@endif

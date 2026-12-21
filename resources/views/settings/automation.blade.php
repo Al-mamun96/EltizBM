@@ -56,7 +56,7 @@
         @else
             <p class="text-sm text-gray-600 dark:text-slate-300">Connect your Facebook account, then choose the Page for this business. No access token to copy.</p>
         @endif
-        <a href="{{ route('settings.facebook.inbox') }}" class="inline-flex px-4 py-2 border rounded-lg">Open Facebook review inbox</a>
+        <a href="{{ route('settings.facebook.rules') }}" class="inline-flex px-4 py-2 border rounded-lg">Ad / Post product rules</a>
         @if($facebookConnected)
             <p class="text-sm">Message intake: {{ !empty($settings['facebook_receive_enabled']) ? 'Enabled — review only' : 'Paused' }}. No automatic replies.</p>
             <form method="POST" action="{{ route(!empty($settings['facebook_receive_enabled']) ? 'settings.facebook.pause' : 'settings.facebook.subscribe') }}">

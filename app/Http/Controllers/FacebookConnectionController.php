@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\BusinessAutomation;
-use App\Models\FacebookInboxEvent;
 use App\Services\FacebookPageConnection;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -206,7 +205,7 @@ class FacebookConnectionController extends Controller
                     $record->settings = array_merge($record->settings ?? [], ['facebook_receive_enabled' => true]);
                     $record->save();
 
-                    return $this->back('Facebook subscription confirmed. New messages and comments can enter the review inbox once Meta webhook setup is complete. No replies are sent automatically.');
+                    return $this->back('Facebook subscription confirmed. New messages and comments can be received by automation once Meta webhook setup is complete. No replies are sent automatically.');
                 });
             });
         } catch (RuntimeException|LockTimeoutException $e) {
@@ -225,14 +224,13 @@ class FacebookConnectionController extends Controller
             }
         });
 
-        return $this->back('Facebook intake paused. Saved messages remain available for review.');
+        return $this->back('Facebook intake paused. Saved messages remain stored for automation.');
     }
 
     public function inbox(Request $request)
     {
-        $events = FacebookInboxEvent::with('reply')->where('business_id', $request->user()->business_id)->latest('id')->paginate(20);
-
-        return response()->view('settings.facebook-inbox', ['events' => $events])->header('Cache-Control', 'no-store, private');
+        // Review inbox UI removed; backend intake/API/draft storage remains intact.
+        return redirect()->route('settings.automation')->header('Cache-Control', 'no-store, private');
     }
 
     public function disconnect(Request $request)

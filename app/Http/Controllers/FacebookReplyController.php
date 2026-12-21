@@ -23,6 +23,6 @@ class FacebookReplyController extends Controller
         }
         $result = $sender->send($request->user()->business_id, $id, $data['reply'], $request->user()->id, 'human', $confirmation);
 
-        return redirect()->route('settings.facebook.inbox')->with($result->status === 'sent' ? 'success' : 'error', $result->status === 'sent' ? 'Reply sent to Facebook.' : $result->note);
+        return redirect()->route('settings.automation')->with($result->status === 'sent' ? 'success' : 'error', $result->status === 'sent' ? 'Reply sent to Facebook.' : $result->note);
     }
 }

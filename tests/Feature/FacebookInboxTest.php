@@ -152,7 +152,7 @@ class FacebookInboxTest extends TestCase
         BusinessAutomation::create(['business_id' => $b->id, 'issued_by' => $other->id, 'enabled' => true, 'token_hash' => hash('sha256', 'other-token'), 'abilities' => ['automation:write'], 'settings' => ['facebook_receive_enabled' => true, 'facebook_page_id' => '555'], 'secrets' => ['facebook_page_token' => 'other-page-token']]);
         $this->withToken('other-token')->postJson('/api/v1/bot/facebook-events/claim')->assertJson(['event' => null]);
         $this->postJson('/api/v1/bot/facebook-events/'.$claim['event']['id'].'/draft', ['lease_token' => $claim['lease_token'], 'decision' => 'handover', 'reason' => 'Test', 'confidence' => 0])->assertNotFound();
-        $this->actingAs($other)->get(route('settings.facebook.inbox'))->assertOk()->assertDontSee('Private customer text');
+        $this->actingAs($other)->get(route('settings.facebook.inbox'))->assertRedirect(route('settings.automation'));
         $this->connection->update(['abilities' => ['catalog:read']]);
         $this->withToken('erp-test')->postJson('/api/v1/bot/facebook-events/claim')->assertForbidden();
     }
