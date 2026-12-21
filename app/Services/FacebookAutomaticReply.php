@@ -79,7 +79,14 @@ class FacebookAutomaticReply
             return ['sent' => false, 'reason' => 'No enabled and unambiguous product rule.'];
         }
 
-        $text = $this->buildReply($mapping->product, (string) ($e->payload['text'] ?? ''));
+        // Voice notes: the n8n media branch stores its transcript in the
+        // encrypted payload (draft endpoint, audio events only). It is
+        // matched against the exact same allowlist as typed text, and the
+        // reply is still generated here from ERP facts. Image extractions
+        // are never stored for this path, so no auto-reply can be based
+        // solely on what a model thinks a screenshot shows.
+        $question = trim((string) ($e->payload['text'] ?? '').' '.(string) ($e->payload['media_transcript'] ?? ''));
+        $text = $this->buildReply($mapping->product, $question);
         if ($text === null) {
             return ['sent' => false, 'reason' => 'Question requires human review.'];
         }

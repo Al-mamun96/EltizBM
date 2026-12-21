@@ -1,5 +1,6 @@
 const p = $('Prepare draft request').first().json;
 let result = {decision:'handover',draft:'',reason:'AI unavailable or returned an invalid answer.',confidence:0};
+if (p.media_failed) result.reason = p.media_failure_reason || 'Customer media could not be read automatically.';
 try {
  const response = $input.first().json;
  if (response.error) result.reason = 'AI provider could not complete the request. Please review manually.';
@@ -16,5 +17,6 @@ try {
    }
  }
 } catch (_) {}
+if (p.media_failed) { result.decision='handover'; result.draft=''; result.confidence=0; result.reason=p.media_failure_reason || 'Customer media could not be read automatically.'; }
 result.reason=result.reason.slice(0,500);
-return [{json:{event_id:p.event_id,lease_token:p.lease_token,...result}}];
+return [{json:{event_id:p.event_id,lease_token:p.lease_token,media_transcript:p.media_transcript || '',...result}}];

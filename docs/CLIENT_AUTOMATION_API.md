@@ -30,7 +30,7 @@ Laravel APP_KEY. API tokens are cryptographically random, SHA-256 hashed at rest
 Replacing/revoking a token invalidates its old value. The issuing user must remain active and have
 owner/admin role. Each business has one active API token in this version.
 
-Fields: OpenRouter API key/model, Telegram bot token and allowed staff IDs, Facebook Page ID/token,
+Fields: OpenRouter API key/model (vision-capable for image events), voice transcription model, Telegram bot token and allowed staff IDs, Facebook Page ID/token,
 Meta app secret/webhook verify token, n8n workflow webhook URL and its authentication secret.
 These are storage/configuration fields, not proof that credentials are valid. The downstream
 workflow must enforce the Telegram allowlist and validate Meta signatures.
@@ -137,6 +137,17 @@ and adds an `events` array for batch consumers. Each claimed event includes
 Ad/Post) and `conversation_history`: up to 10 recent turns with the same
 sender on the same Page/business (customer text + replies actually sent;
 no sender ids, no drafts, no other customers).
+
+Claimed event payloads may include `attachments: [{type, url}]` (max 3,
+https Meta CDN hosts only: `*.fbcdn.net`, `*.fbsbx.com`,
+`*.cdninstagram.com`) for image/screenshot and voice-note events; URLs are
+signed and expiring — process promptly, never log them. Conversation
+history notes media turns as `[Customer sent an image/screenshot]` /
+`[Customer sent a voice note]` without URLs. The draft endpoint accepts an
+optional `media_transcript` (max 2000 chars), stored in the encrypted
+payload only for audio events so the owner-enabled product rule can match
+it against the same allowlisted intents as typed text; it is ignored for
+image events.
 
 `POST /facebook-events/{id}/order` creates an ERP order from an event after
 human approval. It requires `orders:write`, an `Idempotency-Key`, and

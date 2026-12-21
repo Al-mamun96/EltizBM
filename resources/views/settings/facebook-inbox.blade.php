@@ -13,6 +13,12 @@
         <article class="p-5 border rounded-xl bg-white dark:bg-slate-800 dark:border-slate-700 space-y-3">
             <div class="flex justify-between gap-3 text-sm"><span>{{ ucfirst($event->kind) }} · {{ $event->created_at }}</span><strong>{{ ucfirst($event->status) }}</strong></div>
             <p class="whitespace-pre-wrap">{{ $event->payload['text'] ?: 'Non-text message — review in Meta Business Suite.' }}</p>
+            @foreach($event->payload['attachments'] ?? [] as $attachment)
+                <p class="text-sm text-gray-600 dark:text-slate-300">Attachment: {{ $attachment['type'] }}{{ in_array($attachment['type'], ['image','audio']) ? ' — read by the automation media branch' : ' — human review' }} (original in Meta Business Suite)</p>
+            @endforeach
+            @if(!empty($event->payload['media_transcript']))
+                <div class="p-3 bg-gray-50 dark:bg-slate-900 rounded-lg"><p class="text-sm font-semibold">Voice note transcript (AI)</p><p class="whitespace-pre-wrap">{{ $event->payload['media_transcript'] }}</p></div>
+            @endif
             @if($event->draft)<div class="p-3 bg-gray-50 dark:bg-slate-900 rounded-lg"><p class="text-sm font-semibold">{{ $event->status === 'sent' ? 'Original AI suggestion' : 'Suggested reply — not sent' }}</p><p class="whitespace-pre-wrap">{{ $event->draft }}</p></div>@endif
             @if($event->reason)<p class="text-sm text-gray-600 dark:text-slate-300">{{ $event->reason }}</p>@endif
             @if(!empty($event->payload['post_id']))<p class="text-xs">Post: {{ $event->payload['post_id'] }}</p>@endif

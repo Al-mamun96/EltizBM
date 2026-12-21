@@ -11,7 +11,7 @@ use Illuminate\Validation\Rule;
 
 class AutomationSettingsController extends Controller
 {
-    private const PUBLIC_FIELDS = ['openrouter_model', 'telegram_allowed_user_ids', 'facebook_page_id', 'n8n_webhook_url'];
+    private const PUBLIC_FIELDS = ['openrouter_model', 'transcription_model', 'telegram_allowed_user_ids', 'facebook_page_id', 'n8n_webhook_url'];
 
     public function edit(Request $request)
     {
@@ -38,6 +38,11 @@ class AutomationSettingsController extends Controller
             'abilities' => 'nullable|array',
             'abilities.*' => ['string', Rule::in(array_keys(BusinessAutomation::ABILITIES))],
             'openrouter_model' => 'nullable|string|max:200|regex:/^[a-zA-Z0-9_.:\/\-]+$/',
+            // Speech-to-text model for voice notes (same OpenRouter key,
+            // dedicated /audio/transcriptions endpoint). Blank = workflow
+            // default. The chat model above must be vision-capable for
+            // image/screenshot events.
+            'transcription_model' => 'nullable|string|max:200|regex:/^[a-zA-Z0-9_.:\/\-]+$/',
             'telegram_allowed_user_ids' => 'nullable|string|max:2000|regex:/^\d+(\s*,\s*\d+)*$/',
             'facebook_page_id' => 'nullable|string|max:40|regex:/^\d+$/',
             'n8n_webhook_url' => 'nullable|url:https|max:2048',

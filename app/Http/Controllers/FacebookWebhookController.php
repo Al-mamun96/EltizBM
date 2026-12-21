@@ -72,8 +72,11 @@ class FacebookWebhookController extends Controller
 
                     if (isset($item['message']['mid'])) {
                         $text = $item['message']['text'] ?? '';
+                        [$attachments, $rejected] = $this->attachments($item['message']);
                         $created[] = $this->store($record, $page, 'message', (string) $item['message']['mid'], [
                             'text' => is_string($text) ? mb_substr($text, 0, 8000) : '',
+                            'attachments' => $attachments,
+                            'attachment_rejected' => $rejected,
                             'sender_id' => (string) ($item['sender']['id'] ?? ''),
                             'ad_id' => $ad,
                             'occurred_at' => is_numeric($item['timestamp'] ?? null) ? (int) floor((float) $item['timestamp'] / 1000) : null,
@@ -90,8 +93,11 @@ class FacebookWebhookController extends Controller
                         continue;
                     }
                     $text = $v['message'] ?? '';
+                    [$attachments, $rejected] = $this->attachments($v);
                     $created[] = $this->store($record, $page, 'comment', (string) $v['comment_id'], [
                         'text' => is_string($text) ? mb_substr($text, 0, 8000) : '',
+                        'attachments' => $attachments,
+                        'attachment_rejected' => $rejected,
                         'sender_id' => (string) ($v['from']['id'] ?? ''), 'ad_id' => '',
                         'post_id' => (string) ($v['post_id'] ?? ''), 'external_id' => (string) $v['comment_id'],
                     ]);
@@ -108,6 +114,84 @@ class FacebookWebhookController extends Controller
         return response()->json(['received' => true]);
     }
 
+    /**
+     * Extract media attachments from a Messenger message or a feed comment
+     * change value. Only https URLs on Meta CDN hosts are kept (SSRF guard:
+     * n8n later downloads voice notes / passes image URLs to the model).
+     * URLs are signed and expiring, so they live only inside the encrypted
+     * payload and are never logged.
+     *
+     * @return array{0: array<int, array{type:string,url:string}>, 1: bool}
+     *         [kept attachments (max 3), whether any attachment was rejected]
+     */
+    private function attachments(array $source): array
+    {
+        $raw = [];
+        foreach ((is_array($source['attachments'] ?? null) ? $source['attachments'] : []) as $a) {
+            if (is_array($a)) {
+                $raw[] = [(string) ($a['type'] ?? ''), $a['payload']['url'] ?? ($a['url'] ?? null)];
+            }
+        }
+        // Defensive: comment feed values have carried photo/video in flat
+        // fields across Graph versions.
+        foreach (['photo' => 'image', 'photo_url' => 'image', 'image_url' => 'image', 'video' => 'video', 'video_url' => 'video'] as $field => $type) {
+            if (is_string($source[$field] ?? null) && $source[$field] !== '') {
+                $raw[] = [$type, $source[$field]];
+            }
+        }
+        if (! empty($source['sticker_id'])) {
+            $raw[] = ['sticker', null];
+        }
+
+        $kept = [];
+        $rejected = false;
+        foreach ($raw as [$type, $url]) {
+            $type = strtolower(trim($type));
+            if (! in_array($type, ['image', 'audio', 'video', 'file', 'sticker', 'location', 'fallback'], true)) {
+                $rejected = true;
+                continue;
+            }
+            if ($type === 'sticker' || $type === 'location' || $type === 'fallback') {
+                // No downloadable media; recorded so the event routes to a
+                // human with an accurate reason instead of looking like text.
+                if (count($kept) < 3) {
+                    $kept[] = ['type' => $type, 'url' => ''];
+                }
+                continue;
+            }
+            if (! is_string($url) || ! $this->isMetaMediaUrl($url)) {
+                $rejected = true;
+                continue;
+            }
+            if (count($kept) < 3) {
+                $kept[] = ['type' => $type, 'url' => $url];
+            }
+        }
+
+        return [$kept, $rejected];
+    }
+
+    private function isMetaMediaUrl(string $url): bool
+    {
+        if (strlen($url) > 2048) {
+            return false;
+        }
+        $parts = parse_url($url);
+        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
+            || isset($parts['user']) || isset($parts['pass'])
+            || (isset($parts['port']) && $parts['port'] !== 443)) {
+            return false;
+        }
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        foreach (['fbcdn.net', 'fbsbx.com', 'cdninstagram.com'] as $suffix) {
+            if ($host === $suffix || str_ends_with($host, '.'.$suffix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @return array{0:int,1:int}|null [business_id, event_id] when newly stored */
     private function store(BusinessAutomation $record, string $page, string $kind, string $id, array $payload): ?array
     {
@@ -115,11 +199,25 @@ class FacebookWebhookController extends Controller
             return null;
         }
         $sender = (string) ($payload['sender_id'] ?? '');
+        // Image/screenshot and voice-note events are queued for the n8n media
+        // branch; video/file/sticker/location and rejected-host media stay
+        // with a human. Text always queues as before.
+        $processable = collect($payload['attachments'] ?? [])
+            ->contains(fn ($a) => in_array($a['type'] ?? '', ['image', 'audio'], true));
+        $queued = ($payload['text'] ?? '') !== '' || $processable;
+        $reason = null;
+        if (! $queued) {
+            $reason = ! empty($payload['attachment_rejected'])
+                ? 'Attachment from an unrecognised host requires human review.'
+                : (! empty($payload['attachments'])
+                    ? 'Unsupported attachment type requires human review.'
+                    : 'Non-text event requires human review.');
+        }
         $event = new FacebookInboxEvent(['business_id' => $record->business_id, 'page_id' => $page,
             'sender_hash' => $sender !== '' && $sender !== '0' ? hash('sha256', $sender) : null,
             'event_key' => hash('sha256', $page.'|'.$kind.'|'.$id), 'kind' => $kind, 'payload' => $payload,
-            'status' => $payload['text'] === '' ? 'handover' : 'queued',
-            'reason' => $payload['text'] === '' ? 'Non-text event requires human review.' : null]);
+            'status' => $queued ? 'queued' : 'handover',
+            'reason' => $reason]);
         $event->created_at = now();
         $event->updated_at = now();
         // Model casts encrypt customer content before the atomic duplicate check.

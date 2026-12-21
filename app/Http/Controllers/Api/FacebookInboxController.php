@@ -110,8 +110,19 @@ class FacebookInboxController extends Controller
         $history = [];
         foreach ($prior as $item) {
             $text = trim((string) ($item->payload['text'] ?? ''));
-            if ($text !== '') {
-                $history[] = ['direction' => 'customer', 'kind' => $item->kind, 'text' => mb_substr($text, 0, 1000),
+            // Media turns are noted without ever exposing the signed,
+            // expiring attachment URL in history.
+            $media = collect($item->payload['attachments'] ?? [])
+                ->map(fn ($a) => match ($a['type'] ?? '') {
+                    'image' => '[Customer sent an image/screenshot]',
+                    'audio' => '[Customer sent a voice note]',
+                    'video' => '[Customer sent a video]',
+                    'file' => '[Customer sent a file]',
+                    default => null,
+                })->filter()->implode(' ');
+            $combined = trim($text.' '.$media);
+            if ($combined !== '') {
+                $history[] = ['direction' => 'customer', 'kind' => $item->kind, 'text' => mb_substr($combined, 0, 1000),
                     'at' => optional($item->created_at)->toIso8601String()];
             }
             if ($item->reply && $item->reply->status === 'sent') {
@@ -133,13 +144,28 @@ class FacebookInboxController extends Controller
     public function draft(Request $request, int $id)
     {
         $data = $request->validate(['lease_token' => 'required|string|size:64', 'decision' => ['required', Rule::in(['review', 'handover'])],
-            'draft' => 'nullable|string|max:2000', 'reason' => 'required|string|max:500', 'confidence' => 'required|numeric|min:0|max:1']);
+            'draft' => 'nullable|string|max:2000', 'reason' => 'required|string|max:500', 'confidence' => 'required|numeric|min:0|max:1',
+            // Voice-note transcript from the n8n media branch. Stored in the
+            // encrypted payload so the owner-enabled product rule can match
+            // it against the same allowlisted intents as typed text. Image
+            // extractions are never accepted here: no auto-reply may be
+            // based solely on what a model thinks an image shows.
+            'media_transcript' => 'nullable|string|max:2000']);
 
         return DB::transaction(function () use ($request, $id, $data) {
             $event = FacebookInboxEvent::where('business_id', $request->attributes->get('business_id'))->whereKey($id)->lockForUpdate()->firstOrFail();
             abort_unless($event->status === 'processing' && $event->lease_until?->isFuture() && hash_equals($event->lease_hash ?? '', hash('sha256', $data['lease_token'])), 409);
             $status = $data['decision'] === 'review' && $data['confidence'] >= 0.85 && ! empty($data['draft']) ? 'review' : 'handover';
-            $event->update(['status' => $status, 'draft' => $data['draft'] ?? null, 'reason' => $data['reason'], 'lease_hash' => null, 'lease_until' => null]);
+            $update = ['status' => $status, 'draft' => $data['draft'] ?? null, 'reason' => $data['reason'], 'lease_hash' => null, 'lease_until' => null];
+            $transcript = trim((string) ($data['media_transcript'] ?? ''));
+            $hasAudio = collect($event->payload['attachments'] ?? [])
+                ->contains(fn ($a) => ($a['type'] ?? '') === 'audio');
+            if ($transcript !== '' && $hasAudio) {
+                $payload = $event->payload;
+                $payload['media_transcript'] = mb_substr($transcript, 0, 2000);
+                $update['payload'] = $payload;
+            }
+            $event->update($update);
 
             return response()->json(['id' => $event->id, 'status' => $event->status, 'sent' => false]);
         });

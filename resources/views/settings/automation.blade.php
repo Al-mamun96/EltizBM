@@ -104,7 +104,8 @@
             $groups = [
                 'OpenRouter' => [
                     ['openrouter_api_key', 'API key', 'sk-or-v1-ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦', true],
-                    ['openrouter_model', 'Model ID', 'provider/model:free', false],
+                    ['openrouter_model', 'Model ID (vision-capable for image/screenshot)', 'provider/model:free', false],
+                    ['transcription_model', 'Voice transcription model ID (blank = default)', 'openai/whisper-1', false],
                 ],
                 'Telegram' => [
                     ['telegram_bot_token', 'Bot token', '123456789:your-bot-token', true],
