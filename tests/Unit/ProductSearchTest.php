@@ -39,11 +39,16 @@ class ProductSearchTest extends TestCase
         $this->assertSame(0, ProductSearch::score($white, 'b50/21'));
 
         // Among white 50/21 families the exact match scores equally and
-        // alphabetical tie-break puts Al Baseet first.
+        // alphabetical tie-break puts Al Baseet first. Mirror the ranking
+        // sort used in ProductController: sortBy() with an array takes
+        // comparators, so a key-extractor closure returning -score is not
+        // a valid first comparator (it never returns 0, so the tie-break
+        // is never reached and input order wins).
         $otherWhite = $this->product('Rayaan Classic Jubba White - 50 / 21', 'VAR-765');
         $ranked = collect([$otherWhite, $white])
-            ->sortBy([fn ($p) => -ProductSearch::score($p, 'w50/21'),
-                      fn ($a, $b) => strcasecmp($a->name, $b->name)])->values();
+            ->map(fn ($p) => ['p' => $p, 'score' => ProductSearch::score($p, 'w50/21')])
+            ->sortBy([['score', 'desc'], fn ($a, $b) => strcasecmp($a['p']->name, $b['p']->name)])
+            ->map(fn ($x) => $x['p'])->values();
         $this->assertSame('VAR-761', $ranked[0]->sku);
     }
 
