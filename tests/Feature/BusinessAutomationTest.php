@@ -245,4 +245,63 @@ class BusinessAutomationTest extends TestCase
         $this->postJson('/api/v1/bot/transactions', $data, $this->headers('expense-malformed'))->assertUnprocessable();
         $this->assertDatabaseCount('transactions', 0);
     }
+
+    public function test_historical_import_backdates_overrides_price_and_skips_duplicates(): void
+    {
+        $this->configure(['orders:write']);
+        $hist = Product::create(['business_id' => $this->owner->business_id, 'name' => 'Historical Order',
+            'slug' => 'historical-order', 'sku' => 'HIST', 'type' => 'simple', 'price' => 1, 'cost_price' => 0,
+            'stock' => 100, 'track_stock' => true, 'is_active' => true]);
+        $data = ['historical' => true, 'external_reference' => 'steadfast:327828150',
+            'order_date' => '2026-12-01', 'status' => 'delivered', 'source' => 'manual',
+            'customer' => ['name' => 'HIJBULLAH', 'phone' => '01609963200', 'address' => 'Rajbari'],
+            'items' => [['product_id' => $hist->id, 'sku' => 'HIST', 'quantity' => 1, 'price' => 120]],
+            'payment_method' => 'cod', 'paid_amount' => 120, 'shipping_charge' => 0, 'discount' => 0,
+            'note' => 'Steadfast direct entry | Consignment ID: 327828150'];
+        $first = $this->postJson('/api/v1/bot/orders', $data, $this->headers('steadfast-327828150'))
+            ->assertCreated()->assertJsonPath('status', 'delivered')->assertJsonPath('total', 120)
+            ->assertJsonPath('paid_amount', 120)->assertJsonPath('due_amount', 0)
+            ->assertJsonPath('external_reference', 'steadfast:327828150');
+        $order = Order::firstOrFail();
+        $this->assertSame('2026-12-01', $order->created_at->toDateString());
+        $this->assertSame(99, $hist->fresh()->stock);
+        $this->assertDatabaseHas('transactions', ['order_id' => $order->id, 'amount' => 120,
+            'transaction_date' => '2026-12-01']);
+        // Same consignment under a new idempotency key: skipped, never overwritten.
+        $data['paid_amount'] = 0;
+        $this->postJson('/api/v1/bot/orders', $data, $this->headers('steadfast-327828150-retry'))
+            ->assertConflict()->assertJsonPath('error.order_number', $first->json('order_number'));
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertSame(120.0, (float) $order->fresh()->paid_amount);
+        $this->assertSame(99, $hist->fresh()->stock);
+    }
+
+    public function test_historical_cancelled_order_deducts_no_stock_and_carries_no_due(): void
+    {
+        $this->configure(['orders:write']);
+        $hist = Product::create(['business_id' => $this->owner->business_id, 'name' => 'Historical Order',
+            'slug' => 'historical-order-2', 'sku' => 'HIST', 'type' => 'simple', 'price' => 1, 'cost_price' => 0,
+            'stock' => 10, 'track_stock' => true, 'is_active' => true]);
+        $this->postJson('/api/v1/bot/orders', ['historical' => true,
+            'external_reference' => 'steadfast:111', 'order_date' => '2026-06-15', 'status' => 'cancelled',
+            'customer' => ['name' => 'Customer', 'phone' => '01700000001'],
+            'items' => [['sku' => 'HIST', 'quantity' => 1, 'price' => 1720]],
+            'payment_method' => 'cod', 'paid_amount' => 0], $this->headers('steadfast-111'))
+            ->assertCreated()->assertJsonPath('status', 'cancelled')->assertJsonPath('due_amount', 0);
+        $this->assertSame(10, $hist->fresh()->stock);
+        $this->assertDatabaseCount('stock_adjustments', 0);
+    }
+
+    public function test_historical_fields_require_flag_and_normal_orders_keep_catalogue_price(): void
+    {
+        $this->configure(['orders:write']);
+        $product = $this->product($this->owner);
+        $base = ['customer' => ['name' => 'Customer', 'phone' => '01700000000'],
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'price' => 1]]];
+        $this->postJson('/api/v1/bot/orders', $base, $this->headers('hist-flag-1'))->assertUnprocessable();
+        $this->assertDatabaseCount('orders', 0);
+        unset($base['items'][0]['price']);
+        $this->postJson('/api/v1/bot/orders', $base, $this->headers('hist-flag-2'))
+            ->assertCreated()->assertJsonPath('status', 'pending')->assertJsonPath('total', 116);
+    }
 }
