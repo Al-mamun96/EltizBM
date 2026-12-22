@@ -19,6 +19,7 @@ Route::prefix('v1/bot')->middleware(['bot.token', 'throttle:bot-api'])->group(fu
     Route::get('/reports/summary', [BotApiController::class, 'reportsSummary'])->middleware('bot.ability:reports:read');
     Route::get('/orders/{orderNumber}', [BotApiController::class, 'orderStatus'])->middleware('bot.ability:orders:read');
     Route::post('/orders', [BotApiController::class, 'storeOrder'])->middleware(['bot.ability:orders:write', 'bot.idempotency']);
+    Route::patch('/orders/{orderNumber}', [BotApiController::class, 'updateOrder'])->middleware(['bot.ability:orders:write', 'bot.idempotency']);
     Route::get('/account-categories', [BotAccountingController::class, 'categories'])->middleware('bot.ability:transactions:write');
     Route::post('/transactions', [BotAccountingController::class, 'store'])->middleware(['bot.ability:transactions:write', 'bot.idempotency']);
     Route::get('/automation/config', [BotAccountingController::class, 'configuration'])->middleware('bot.ability:automation:read');

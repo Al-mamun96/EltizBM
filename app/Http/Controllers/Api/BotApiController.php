@@ -491,6 +491,151 @@ class BotApiController extends Controller
         return response()->json($this->orderPayload($order), 201);
     }
 
+    /**
+     * Historical reconcile update (e.g. align an app order with courier COD).
+     * Additive audit trail: line items/subtotal are never rewritten; a total
+     * change is absorbed by discount/shipping, and a paid change creates an
+     * income or reversal transaction instead of editing/deleting history.
+     */
+    public function updateOrder(Request $request, string $orderNumber)
+    {
+        $bizId = $this->bizId($request);
+        $data = $request->validate([
+            'historical' => 'required|accepted',
+            'total' => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
+            'paid_amount' => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
+            'status' => 'nullable|in:pending,confirmed,processing,shipped,delivered,completed,cancelled,returned,refunded',
+            'note' => 'nullable|string|max:2000',
+            'notes' => 'nullable|string|max:2000',
+            'external_reference' => 'nullable|string|max:191',
+            'payment_method' => 'nullable|in:cash,card,bkash,nagad,rocket,bank,cod,other',
+        ]);
+        if (!isset($data['total']) && !isset($data['paid_amount']) && empty($data['status'])
+            && empty($data['note']) && empty($data['notes']) && empty($data['external_reference'])) {
+            return response()->json(['error' => ['code' => 'nothing_to_update',
+                'message' => 'Supply at least one of total, paid_amount, status, note, external_reference.']], 422);
+        }
+
+        $result = DB::transaction(function () use ($data, $bizId, $orderNumber, $request) {
+            $order = Order::with('items')->where('business_id', $bizId)
+                ->where('order_number', $orderNumber)->lockForUpdate()->first();
+            if (!$order) {
+                return response()->json(['error' => ['code' => 'not_found', 'message' => 'Order not found.']], 404);
+            }
+            if (!empty($data['external_reference'])) {
+                $dup = Order::withTrashed()->where('business_id', $bizId)
+                    ->where('external_reference', $data['external_reference'])
+                    ->where('id', '!=', $order->id)->first();
+                if ($dup) {
+                    return response()->json(['error' => ['code' => 'duplicate_external_reference',
+                        'message' => 'Another order already has this external_reference; nothing changed.',
+                        'order_number' => $dup->order_number]], 409);
+                }
+            }
+
+            $oldTotal = (float) $order->total;
+            $oldPaid = (float) $order->paid_amount;
+            $oldStatus = $order->status;
+            $oldHolds = $order->holdsStock();
+            $oldDue = (float) $order->due_amount;
+
+            $newTotal = isset($data['total']) ? (float) $data['total'] : $oldTotal;
+            $newPaid = isset($data['paid_amount']) ? (float) $data['paid_amount'] : $oldPaid;
+            $newStatus = $data['status'] ?? $oldStatus;
+            $newHolds = !in_array($newStatus, ['cancelled', 'returned', 'refunded'], true);
+            if ($newPaid > $newTotal) {
+                return response()->json(['error' => ['code' => 'invalid_total',
+                    'message' => 'paid_amount cannot exceed total.']], 422);
+            }
+
+            // Absorb total delta in discount/shipping; items stay as sold.
+            $discount = (float) $order->discount;
+            $shipping = (float) $order->shipping_charge;
+            $deltaTotal = round($newTotal - $oldTotal, 2);
+            if ($deltaTotal < 0) {
+                $discount = round($discount - $deltaTotal, 2);
+            } elseif ($deltaTotal > 0) {
+                $reduceDiscount = min($discount, $deltaTotal);
+                $discount = round($discount - $reduceDiscount, 2);
+                $shipping = round($shipping + ($deltaTotal - $reduceDiscount), 2);
+            }
+
+            $newDue = $newHolds ? max(0, round($newTotal - $newPaid, 2)) : 0.0;
+            $payStatus = ($newTotal > 0 && $newPaid >= $newTotal) ? 'paid' : ($newPaid > 0 ? 'partial' : 'unpaid');
+            if (!$newHolds && $newPaid < $newTotal) {
+                $payStatus = $newPaid > 0 ? 'partial' : 'refunded';
+            }
+
+            $noteAppend = trim((string) ($data['note'] ?? $data['notes'] ?? ''));
+            $notes = $order->notes;
+            if ($noteAppend !== '' && !str_contains((string) $notes, $noteAppend)) {
+                $notes = trim(((string) $notes) !== '' ? $notes."\n".$noteAppend : $noteAppend);
+                if (mb_strlen($notes) > 5000) {
+                    return response()->json(['error' => ['code' => 'note_too_long',
+                        'message' => 'Appended note would exceed 5000 characters.']], 422);
+                }
+            }
+
+            // Stock transition only when crossing holds-stock boundary.
+            if ($oldHolds && !$newHolds) {
+                app(\App\Services\StockService::class)->restoreForOrder($order);
+            } elseif (!$oldHolds && $newHolds) {
+                app(\App\Services\StockService::class)->deductForOrder($order);
+            }
+
+            $order->update([
+                'status' => $newStatus,
+                'total' => $newTotal,
+                'discount' => $discount,
+                'shipping_charge' => $shipping,
+                'paid_amount' => $newPaid,
+                'due_amount' => $newDue,
+                'payment_status' => $payStatus,
+                'payment_method' => $data['payment_method'] ?? $order->payment_method,
+                'external_reference' => $data['external_reference'] ?? $order->external_reference,
+                'notes' => $notes,
+            ]);
+
+            $deltaPaid = round($newPaid - $oldPaid, 2);
+            $adjustment = null;
+            if ($deltaPaid != 0.0) {
+                $adjustment = Transaction::create([
+                    'business_id' => $bizId,
+                    'created_by' => $request->attributes->get('bot_actor_id'),
+                    'order_id' => $order->id,
+                    'type' => $deltaPaid > 0 ? 'income' : 'expense',
+                    'title' => ($deltaPaid > 0 ? 'Historical reconcile payment for Order #' : 'Historical reconcile reversal for Order #').$order->order_number,
+                    'amount' => abs($deltaPaid),
+                    'payment_method' => $data['payment_method'] ?? $order->payment_method,
+                    'reference' => $order->external_reference,
+                    'notes' => 'Paid adjusted from '.$oldPaid.' to '.$newPaid.' (historical reconcile); original transactions retained.',
+                    'transaction_date' => optional($order->created_at)->toDateString() ?? now()->toDateString(),
+                ]);
+            }
+
+            if ($order->customer_id) {
+                $purchaseDelta = round(($newHolds ? $newTotal : 0) - ($oldHolds ? $oldTotal : 0), 2);
+                $dueDelta = round($newDue - $oldDue, 2);
+                if ($purchaseDelta != 0.0) {
+                    Customer::where('id', $order->customer_id)->increment('total_purchase', $purchaseDelta);
+                }
+                if ($dueDelta != 0.0) {
+                    Customer::where('id', $order->customer_id)->increment('due_amount', $dueDelta);
+                }
+            }
+
+            $payload = $this->orderPayload($order->fresh()->load('items'));
+            $payload['reconcile'] = [
+                'previous_total' => $oldTotal, 'previous_paid_amount' => $oldPaid,
+                'previous_status' => $oldStatus, 'paid_delta' => $deltaPaid,
+                'adjustment_transaction_id' => $adjustment?->id,
+            ];
+            return response()->json($payload);
+        });
+
+        return $result;
+    }
+
     // ---------------- Reports ----------------
 
     public function reportsSummary(Request $request)

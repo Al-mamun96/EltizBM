@@ -304,4 +304,61 @@ class BusinessAutomationTest extends TestCase
         $this->postJson('/api/v1/bot/orders', $base, $this->headers('hist-flag-2'))
             ->assertCreated()->assertJsonPath('status', 'pending')->assertJsonPath('total', 116);
     }
+
+    public function test_historical_reconcile_updates_total_paid_note_and_customer_without_deleting_history(): void
+    {
+        $this->configure(['orders:write']);
+        $product = $this->product($this->owner); // price 116, stock 5
+        $created = $this->postJson('/api/v1/bot/orders', [
+            'customer' => ['name' => 'Customer', 'phone' => '01700000000'],
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'paid_amount' => 116, 'payment_method' => 'cod',
+        ], $this->headers('reconcile-create'))->assertCreated();
+        $number = $created->json('order_number');
+        $order = Order::firstOrFail();
+        $this->assertSame(4, $product->fresh()->stock);
+
+        // Courier collected only 20 (delivery charge): total+paid align down.
+        $payload = ['historical' => true, 'total' => 20, 'paid_amount' => 20,
+            'status' => 'delivered', 'external_reference' => 'steadfast:999',
+            'note' => 'Steadfast reconcile | Consignment ID: 999 | COD 20'];
+        $this->patchJson('/api/v1/bot/orders/'.$number, $payload, $this->headers('reconcile-999'))
+            ->assertOk()->assertJsonPath('total', 20)->assertJsonPath('paid_amount', 20)
+            ->assertJsonPath('due_amount', 0)->assertJsonPath('payment_status', 'paid')
+            ->assertJsonPath('status', 'delivered')->assertJsonPath('discount', 96)
+            ->assertJsonPath('external_reference', 'steadfast:999')
+            ->assertJsonPath('reconcile.paid_delta', -96);
+        // Idempotent replay: no second adjustment.
+        $this->patchJson('/api/v1/bot/orders/'.$number, $payload, $this->headers('reconcile-999'))
+            ->assertOk()->assertHeader('Idempotency-Replayed', 'true');
+        $order->refresh();
+        $this->assertSame(116.0, (float) $order->subtotal); // items untouched
+        $this->assertStringContainsString('Consignment ID: 999', $order->notes);
+        $this->assertSame(4, $product->fresh()->stock);
+        // Original income retained + reversal expense, nothing deleted.
+        $this->assertDatabaseCount('transactions', 2);
+        $this->assertDatabaseHas('transactions', ['order_id' => $order->id, 'type' => 'income', 'amount' => 116]);
+        $this->assertDatabaseHas('transactions', ['order_id' => $order->id, 'type' => 'expense', 'amount' => 96]);
+        $customer = \App\Models\Customer::firstOrFail();
+        $this->assertSame(20.0, (float) $customer->total_purchase);
+        $this->assertSame(0.0, (float) $customer->due_amount);
+    }
+
+    public function test_historical_reconcile_requires_flag_and_is_business_scoped(): void
+    {
+        $this->configure(['orders:write']);
+        $product = $this->product($this->owner);
+        $created = $this->postJson('/api/v1/bot/orders', [
+            'customer' => ['name' => 'Customer', 'phone' => '01700000000'],
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ], $this->headers('reconcile-scope-create'))->assertCreated();
+        $number = $created->json('order_number');
+        $this->patchJson('/api/v1/bot/orders/'.$number, ['total' => 1], $this->headers('reconcile-noflag'))
+            ->assertUnprocessable();
+        $this->patchJson('/api/v1/bot/orders/ORD-NOPE', ['historical' => true, 'total' => 1],
+            $this->headers('reconcile-404'))->assertNotFound();
+        $this->patchJson('/api/v1/bot/orders/'.$number, ['historical' => true, 'paid_amount' => 9999],
+            $this->headers('reconcile-overpay'))->assertUnprocessable();
+        $this->assertSame(116.0, (float) Order::firstOrFail()->total);
+    }
 }
