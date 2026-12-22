@@ -32,6 +32,10 @@ foreach ($strict_tables as $table) {
         if ($table === 'orders') {
             if ($hasSource) hash_update($locationHash, json_encode([$row->id, $row->warehouse_id], JSON_THROW_ON_ERROR));
             unset($data['warehouse_id']);
+            // Additive nullable column from the external-reference migration.
+            // It must arrive null for every existing order; the non-null
+            // count is verified below.
+            unset($data['external_reference']);
         }
         if ($table === 'products') {
             // Additive opt-in column from the variant-stock migration. It must
@@ -52,10 +56,14 @@ $locations = $hasSource ? hash_final($locationHash) : null;
 $optIns = Illuminate\Support\Facades\Schema::hasColumn('products', 'track_variant_stock')
     ? Illuminate\Support\Facades\DB::table('products')->where('track_variant_stock', true)->count()
     : 0;
+$externalReferences = Illuminate\Support\Facades\Schema::hasColumn('orders', 'external_reference')
+    ? Illuminate\Support\Facades\DB::table('orders')->whereNotNull('external_reference')->count()
+    : 0;
 if ($mode === 'before') {
     $snapshot['_locations'] = $locations;
     $snapshot['_warehouse_ids'] = $warehouse_ids;
     $snapshot['_track_variant_stock_opt_ins'] = $optIns;
+    $snapshot['_external_reference_non_null'] = $externalReferences;
     file_put_contents($path, json_encode($snapshot, JSON_THROW_ON_ERROR));
     chmod($path, 0600);
     echo "Order and stock data fingerprint captured privately\n";
@@ -65,7 +73,8 @@ $previous = json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR
 $previousLocations = $previous['_locations'];
 $previousWarehouseIds = $previous['_warehouse_ids'];
 $previousOptIns = $previous['_track_variant_stock_opt_ins'] ?? 0;
-unset($previous['_locations'], $previous['_warehouse_ids'], $previous['_track_variant_stock_opt_ins']);
+$previousExternalReferences = $previous['_external_reference_non_null'] ?? 0;
+unset($previous['_locations'], $previous['_warehouse_ids'], $previous['_track_variant_stock_opt_ins'], $previous['_external_reference_non_null']);
 foreach ($strict_tables as $table) {
     if (($snapshot[$table] ?? null) !== ($previous[$table] ?? null)) {
         verification_failed("{$table} data changed during migration");
@@ -79,6 +88,9 @@ if ($missing || count($warehouse_ids) < count($previousWarehouseIds)) {
 // Migration must not auto-enable variant stock for any existing product,
 // and opt-ins must not change during the maintenance window.
 if ($optIns !== $previousOptIns) verification_failed('Variant stock opt-ins changed during migration');
+// Migration must not backfill external references on existing orders, and
+// the non-null count must not change during the maintenance window.
+if ($externalReferences !== $previousExternalReferences) verification_failed('Order external references changed during migration');
 if (!Illuminate\Support\Facades\Schema::hasColumn('orders', 'warehouse_id')) verification_failed('Order source column missing');
 if ($previousLocations !== null && $locations !== $previousLocations) verification_failed('Existing order source changed');
 if ($previousLocations === null && App\Models\Order::withTrashed()->whereNotNull('warehouse_id')->exists()) verification_failed('Historical order source was unexpectedly changed');
