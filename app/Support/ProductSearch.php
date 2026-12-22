@@ -126,7 +126,10 @@ class ProductSearch
 
         $score = 0;
         foreach (preg_split('/\s+/u', $q, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $token) {
-            if (mb_strlen($token) < 2) continue;
+            // Stray single letters are ignored, but a single digit is a
+            // real size/number token: it must match a whole word exactly
+            // ("baseet 5" must not match size 50), never be skipped.
+            if (mb_strlen($token) < 2 && !ctype_digit($token)) continue;
 
             // Colour-initial size shorthand: colour word AND exact size
             // pair are both mandatory.
@@ -168,9 +171,11 @@ class ProductSearch
             }
 
             // SKU fragment (contains a digit or separator): substring of a
-            // SKU/barcode is fine, e.g. "var-761" or "761".
+            // SKU/barcode is fine, e.g. "var-761" or "761". A single digit
+            // is too loose for substring matching; it falls through to the
+            // whole-word check below.
             $skuHit = false;
-            foreach ($skus as $sku) {
+            foreach (mb_strlen($token) >= 2 ? $skus : [] as $sku) {
                 $s = self::normalize($sku);
                 if (str_contains($s, $token)) { $skuHit = true; break; }
             }

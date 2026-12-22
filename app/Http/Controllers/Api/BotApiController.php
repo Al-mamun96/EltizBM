@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Transaction;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -244,37 +245,95 @@ class BotApiController extends Controller
         $data = $request->validate([
             'customer.name'      => 'required|string|max:120',
             'customer.phone'     => 'required|string|max:20',
-            'customer.address'   => 'nullable|string|max:255',
+            'customer.address'   => 'nullable|string|max:500',
             'customer.area'      => 'nullable|string|max:120',
             'customer.district'  => 'nullable|string|max:120',
             'items'              => 'required|array|min:1|max:100',
-            'items.*.product_id' => 'required|integer',
+            'items.*.product_id' => 'nullable|integer',
             'items.*.variant_id' => 'nullable|integer',
+            'items.*.sku'        => 'nullable|string|max:100',
             'items.*.quantity'   => 'required|integer|min:1|max:1000000',
+            // Line price override is honoured only in historical mode (below);
+            // normal bot/messenger orders always price from the catalogue.
+            'items.*.price'      => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
             'payment_method'     => 'nullable|in:cash,card,bkash,nagad,rocket,bank,cod,other',
             'shipping_charge'    => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
+            'discount'           => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
             'paid_amount'        => 'nullable|numeric|min:0|max:9999999999.99|decimal:0,2',
             'source'             => 'nullable|in:telegram,messenger,web,manual',
-            'notes'              => 'nullable|string|max:1000',
+            'notes'              => 'nullable|string|max:2000',
+            'note'               => 'nullable|string|max:2000',
+            // Historical import (e.g. courier orders missing from the app).
+            // Additive only: creates a new order, never edits/deletes existing
+            // records, and external_reference makes re-imports skip duplicates.
+            'historical'         => 'nullable|boolean',
+            'external_reference' => 'nullable|string|max:191',
+            'order_date'         => 'nullable|date|before_or_equal:today',
+            'status'             => 'nullable|in:pending,confirmed,processing,shipped,delivered,completed,cancelled,returned,refunded',
         ]);
+
+        $historical = !empty($data['historical']);
+        if ($historical) {
+            if (empty($data['external_reference']) || empty($data['order_date'])) {
+                return response()->json(['error' => ['code' => 'historical_fields_required',
+                    'message' => 'Historical import requires external_reference and order_date.']], 422);
+            }
+            $data['source'] = $data['source'] ?? 'manual';
+        } elseif (!empty($data['external_reference']) || !empty($data['order_date']) || !empty($data['status'])
+            || !empty($data['discount']) || collect($data['items'])->contains(fn ($i) => isset($i['price']))) {
+            // Fail loudly instead of silently ignoring historical-only fields.
+            return response()->json(['error' => ['code' => 'historical_flag_required',
+                'message' => 'Set historical=true to use external_reference, order_date, status, discount or line price.']], 422);
+        }
+        $data['notes'] = $data['notes'] ?? $data['note'] ?? null;
+        unset($data['note']);
 
         return $this->createOrder($data, $bizId, $request->attributes->get('bot_actor_id'));
     }
 
     /**
      * Shared order creation for the bot API and the human-approved
-     * Facebook-event order endpoint. Prices/stock always resolve server-side;
-     * client-supplied prices are never accepted.
+     * Facebook-event order endpoint. Prices/stock resolve server-side;
+     * client-supplied prices are accepted only in explicit historical-import
+     * mode, which is additive only and skips duplicate external references.
      */
     public function createOrder(array $data, int $bizId, ?int $createdBy)
     {
+        $historical = !empty($data['historical']);
+        $status = $historical ? ($data['status'] ?? 'pending') : 'pending';
+        $holdsStock = !in_array($status, ['cancelled', 'returned', 'refunded'], true);
+
+        if ($historical && !empty($data['external_reference'])) {
+            $existing = Order::withTrashed()->where('business_id', $bizId)
+                ->where('external_reference', $data['external_reference'])->first();
+            if ($existing) {
+                return response()->json(['error' => ['code' => 'duplicate_external_reference',
+                    'message' => 'An order with this external_reference already exists; skipped, nothing changed.',
+                    'order_number' => $existing->order_number]], 409);
+            }
+        }
+
         // Resolve each line against ERP (authoritative price + stock).
         $lines = [];
         $requestedStock = [];
         foreach ($data['items'] as $it) {
-            $product = Product::where('business_id', $bizId)->where('is_active', true)->lockForUpdate()->find($it['product_id']);
+            $product = null;
+            if (!empty($it['product_id'])) {
+                $product = Product::where('business_id', $bizId)->where('is_active', true)->lockForUpdate()->find($it['product_id']);
+            } elseif (!empty($it['sku'])) {
+                $product = Product::where('business_id', $bizId)->where('is_active', true)
+                    ->where('sku', $it['sku'])->lockForUpdate()->first();
+                if (!$product) {
+                    $variantBySku = ProductVariant::where('sku', $it['sku'])
+                        ->whereHas('product', fn ($q) => $q->where('business_id', $bizId)->where('is_active', true))->first();
+                    if ($variantBySku) {
+                        $it['variant_id'] = $variantBySku->id;
+                        $product = Product::where('business_id', $bizId)->lockForUpdate()->find($variantBySku->product_id);
+                    }
+                }
+            }
             if (! $product) {
-                return response()->json(['error' => ['code' => 'product_not_found', 'message' => "Product {$it['product_id']} not found."]], 422);
+                return response()->json(['error' => ['code' => 'product_not_found', 'message' => 'Product not found for line (product_id/sku).']], 422);
             }
 
             $variant = null;
@@ -292,6 +351,14 @@ class BotApiController extends Controller
                 }
             }
 
+            if (!empty($it['sku']) && $it['sku'] !== ($variant->sku ?? $product->sku)) {
+                return response()->json(['error' => ['code' => 'sku_mismatch',
+                    'message' => "SKU {$it['sku']} does not match the selected product/variant."]], 422);
+            }
+            if ($historical && isset($it['price'])) {
+                $price = (float) $it['price'];
+            }
+
             if ($product->usesVariantStock()) {
                 // Opt-in variant stock: size/colour is mandatory and that
                 // variant alone must cover the aggregated demand.
@@ -304,7 +371,7 @@ class BotApiController extends Controller
                 $stockKey = (string) $product->id;
             }
             $requestedStock[$stockKey] = ($requestedStock[$stockKey] ?? 0) + (int) $it['quantity'];
-            if ($product->track_stock && $available < $requestedStock[$stockKey]) {
+            if ($holdsStock && $product->track_stock && $available < $requestedStock[$stockKey]) {
                 return response()->json([
                     'error' => ['code' => 'out_of_stock', 'message' => "{$product->name}: not enough stock.", 'available' => $available],
                 ], 409);
@@ -314,16 +381,20 @@ class BotApiController extends Controller
         }
 
         $shipping = (float) ($data['shipping_charge'] ?? 0);
+        $discount = $historical ? (float) ($data['discount'] ?? 0) : 0.0;
         $paid     = (float) ($data['paid_amount'] ?? 0);
         $source   = $data['source'] ?? 'messenger';
         $payMethod = $data['payment_method'] ?? 'cod';
+        $entryDate = $historical && !empty($data['order_date'])
+            ? Carbon::parse($data['order_date'])->setTimeFrom(now()) : now();
 
-        $expectedTotal = collect($lines)->sum(fn ($line) => $line['price'] * $line['quantity']) + $shipping;
-        if ($paid > $expectedTotal || $expectedTotal > 9999999999.99) {
+        $expectedTotal = max(0, collect($lines)->sum(fn ($line) => $line['price'] * $line['quantity']) - $discount + $shipping);
+        if ($discount > collect($lines)->sum(fn ($line) => $line['price'] * $line['quantity']) + $shipping
+            || $paid > $expectedTotal || $expectedTotal > 9999999999.99) {
             return response()->json(['error' => ['code' => 'invalid_total', 'message' => 'Payment exceeds order total, or order total is too large.']], 422);
         }
 
-        $order = DB::transaction(function () use ($bizId, $data, $lines, $shipping, $paid, $source, $payMethod, $createdBy) {
+        $order = DB::transaction(function () use ($bizId, $data, $lines, $shipping, $discount, $paid, $source, $payMethod, $createdBy, $historical, $status, $holdsStock, $entryDate) {
             $customer = Customer::firstOrCreate(
                 ['business_id' => $bizId, 'phone' => $data['customer']['phone']],
                 [
@@ -335,9 +406,13 @@ class BotApiController extends Controller
             );
 
             $subtotal = collect($lines)->sum(fn ($l) => $l['price'] * $l['quantity']);
-            $total    = $subtotal + $shipping;
-            $due      = max(0, $total - $paid);
+            $total    = max(0, $subtotal - $discount + $shipping);
+            // Cancelled/returned historical orders carry no customer due.
+            $due      = $holdsStock ? max(0, $total - $paid) : 0;
             $payStatus = ($total > 0 && $paid >= $total) ? 'paid' : ($paid > 0 ? 'partial' : 'unpaid');
+            if (!$holdsStock && $paid < $total) {
+                $payStatus = $paid > 0 ? 'partial' : 'refunded';
+            }
 
             $order = Order::create([
                 'business_id'      => $bizId,
@@ -345,7 +420,8 @@ class BotApiController extends Controller
                 'created_by'       => $createdBy,
                 'order_number'     => 'ORD-' . strtoupper(Str::random(8)),
                 'source'           => $source,
-                'status'           => 'pending',
+                'status'           => $status,
+                'external_reference' => $historical ? ($data['external_reference'] ?? null) : null,
                 'payment_status'   => $payStatus,
                 'payment_method'   => $payMethod,
                 'customer_name'    => $data['customer']['name'],
@@ -354,13 +430,18 @@ class BotApiController extends Controller
                 'shipping_area'    => $data['customer']['area'] ?? null,
                 'shipping_district' => $data['customer']['district'] ?? null,
                 'subtotal'         => $subtotal,
-                'discount'         => 0,
+                'discount'         => $discount,
                 'shipping_charge'  => $shipping,
                 'total'            => $total,
                 'paid_amount'      => $paid,
                 'due_amount'       => $due,
                 'notes'            => $data['notes'] ?? null,
             ]);
+
+            if ($historical && !empty($data['order_date'])) {
+                $order->created_at = $entryDate;
+                $order->save();
+            }
 
             foreach ($lines as $l) {
                 OrderItem::create([
@@ -378,7 +459,9 @@ class BotApiController extends Controller
 
             }
 
-            app(\App\Services\StockService::class)->deductForOrder($order->load('items'));
+            if ($holdsStock) {
+                app(\App\Services\StockService::class)->deductForOrder($order->load('items'));
+            }
 
             if ($paid > 0) {
                 Transaction::create([
@@ -389,11 +472,13 @@ class BotApiController extends Controller
                     'title'            => 'Payment for Order #' . $order->order_number,
                     'amount'           => $paid,
                     'payment_method'   => $payMethod,
-                    'transaction_date' => today(),
+                    'transaction_date' => $entryDate->toDateString(),
                 ]);
             }
 
-            Customer::where('id', $customer->id)->increment('total_purchase', $total);
+            if ($holdsStock) {
+                Customer::where('id', $customer->id)->increment('total_purchase', $total);
+            }
             if ($due > 0) {
                 Customer::where('id', $customer->id)->increment('due_amount', $due);
             }
@@ -491,6 +576,9 @@ class BotApiController extends Controller
             'total'          => (float) $order->total,
             'paid_amount'    => (float) $order->paid_amount,
             'due_amount'     => (float) $order->due_amount,
+            'discount'       => (float) $order->discount,
+            'external_reference' => $order->external_reference,
+            'notes'          => $order->notes,
             'created_at'     => optional($order->created_at)->toIso8601String(),
             'items'          => $order->items->map(fn ($i) => [
                 'product_name' => $i->product_name,
