@@ -17,6 +17,7 @@ git merge-base --is-ancestor "$previous" "$target"
 # Only additive, restore-tested migrations are permitted here. Each one is
 # reviewed against a restored production database before being listed.
 allowed_migrations=(
+  database/migrations/2026_12_22_000001_add_external_reference_to_orders.php
   database/migrations/2026_12_21_000001_add_variant_stock_and_facebook_agent_fields.php
   database/migrations/2026_10_24_000002_create_facebook_replies.php
   database/migrations/2026_10_24_000003_create_facebook_product_mappings.php
