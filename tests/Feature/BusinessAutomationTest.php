@@ -266,7 +266,7 @@ class BusinessAutomationTest extends TestCase
         $this->assertSame('2026-12-01', $order->created_at->toDateString());
         $this->assertSame(99, $hist->fresh()->stock);
         $this->assertDatabaseHas('transactions', ['order_id' => $order->id, 'amount' => 120,
-            'transaction_date' => '2026-12-01']);
+            'transaction_date' => '2026-12-01 00:00:00']);
         // Same consignment under a new idempotency key: skipped, never overwritten.
         $data['paid_amount'] = 0;
         $this->postJson('/api/v1/bot/orders', $data, $this->headers('steadfast-327828150-retry'))
