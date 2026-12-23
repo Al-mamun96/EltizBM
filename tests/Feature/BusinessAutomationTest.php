@@ -8,6 +8,7 @@ use App\Models\BusinessAutomation;
 use App\Models\Employee;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\User;
 use App\Services\StockService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -383,5 +384,71 @@ class BusinessAutomationTest extends TestCase
         $this->getJson("/api/v1/bot/employees/{$employee->id}/payments?from=2026-10-01&to=2026-10-31", $this->headers())
             ->assertOk()->assertJsonCount(1, 'data');
         $this->postJson('/api/v1/bot/employees/999999/payments', $payload, $this->headers('payroll-missing'))->assertNotFound();
+    }
+
+    public function test_bot_can_set_exact_stock_batch_with_guards_and_mirror(): void
+    {
+        $this->configure(['catalog:write']);
+        $parent = Product::create(['business_id' => $this->owner->business_id, 'name' => 'Al Baseet Arabian Jubba Black',
+            'slug' => 'baseet-black', 'sku' => 'B54/21', 'type' => 'variable', 'price' => 1600, 'stock' => 9,
+            'track_stock' => false, 'is_active' => true]);
+        $size = Product::create(['business_id' => $this->owner->business_id, 'name' => 'Al Baseet Arabian Jubba Black - 52 / 22',
+            'slug' => 'baseet-black-52-22', 'sku' => 'B52/22', 'type' => 'simple', 'price' => 1600, 'stock' => 9,
+            'track_stock' => false, 'is_active' => true]);
+        ProductVariant::create(['product_id' => $parent->id, 'name' => '52 / 22', 'sku' => 'B52/22', 'price' => 1600, 'stock' => 9]);
+
+        $payload = [
+            'reason' => 'Stock count 2026-12-23',
+            'items' => [
+                ['product_id' => $size->id, 'expected_name' => 'Al Baseet Arabian Jubba Black - 52 / 22',
+                    'expected_sku' => 'B52/22', 'stock' => 6, 'track_stock' => true,
+                    'mirror' => ['parent_product_id' => $parent->id, 'expected_parent_name' => 'Al Baseet Arabian Jubba Black',
+                        'variant_name' => '52 / 22', 'variant_sku' => 'B52/22',
+                        'attributes' => ['Length' => '52', 'Chest' => '22']]],
+                ['stock' => 4, 'create_product' => ['name' => 'Al Baseet Arabian Jubba Black - 54 / 21',
+                    'sku' => 'B54/21-X', 'price' => 1600, 'clone_product_id' => $size->id],
+                    'mirror' => ['parent_product_id' => $parent->id, 'variant_name' => '54 / 21',
+                        'variant_sku' => 'B54/21-X', 'attributes' => ['Length' => '54', 'Chest' => '21']]],
+            ],
+            'parent_stock_updates' => [
+                ['product_id' => $parent->id, 'expected_name' => 'Al Baseet Arabian Jubba Black', 'stock' => 10],
+            ],
+        ];
+        $this->patchJson('/api/v1/bot/stock/batch', $payload, $this->headers('stock-batch-001'))
+            ->assertOk()->assertJsonPath('updated_count', 2)->assertJsonPath('total_stock', 10)
+            ->assertJsonPath('data.0.stock', 6)->assertJsonPath('data.1.created', true);
+        $this->assertSame(6, $size->fresh()->stock);
+        $this->assertTrue((bool) $size->fresh()->track_stock);
+        $this->assertSame(10, $parent->fresh()->stock);
+        $this->assertSame(6, ProductVariant::where('product_id', $parent->id)->where('name', '52 / 22')->value('stock'));
+        $this->assertSame(4, ProductVariant::where('product_id', $parent->id)->where('name', '54 / 21')->value('stock'));
+        $this->assertDatabaseHas('products', ['name' => 'Al Baseet Arabian Jubba Black - 54 / 21', 'stock' => 4, 'track_stock' => true]);
+
+        // Replay is idempotent: no second created row, stock unchanged.
+        $this->patchJson('/api/v1/bot/stock/batch', $payload, $this->headers('stock-batch-001'))->assertOk();
+        $this->assertSame(1, Product::where('sku', 'B54/21-X')->count());
+    }
+
+    public function test_stock_batch_name_mismatch_changes_nothing_and_legacy_token_scope_works(): void
+    {
+        // Legacy trusted write token (orders:write, no catalog:write) may set stock.
+        $this->configure(['orders:write']);
+        $own = $this->product($this->owner);
+        $other = $this->product($this->otherOwner);
+
+        $this->patchJson('/api/v1/bot/stock/batch', ['items' => [
+            ['product_id' => $own->id, 'expected_name' => 'Wrong Size Name', 'stock' => 0],
+        ]], $this->headers('stock-batch-bad-name'))->assertUnprocessable();
+        $this->assertSame(5, $own->fresh()->stock);
+
+        $this->patchJson('/api/v1/bot/stock/batch', ['items' => [
+            ['product_id' => $other->id, 'stock' => 0],
+        ]], $this->headers('stock-batch-foreign'))->assertUnprocessable();
+        $this->assertSame(5, $other->fresh()->stock);
+
+        $this->patchJson('/api/v1/bot/stock/batch', ['items' => [
+            ['product_id' => $own->id, 'expected_name' => $own->name, 'expected_sku' => $own->sku, 'stock' => 3],
+        ]], $this->headers('stock-batch-ok'))->assertOk()->assertJsonPath('data.0.stock', 3);
+        $this->assertSame(3, $own->fresh()->stock);
     }
 }

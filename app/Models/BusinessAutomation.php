@@ -10,6 +10,7 @@ class BusinessAutomation extends Model
         'facebook:send' => 'Send automatic Facebook price/stock replies for owner-enabled product rules',
         'automation:write' => 'Process Facebook inbox and save reply drafts (no sending)',
         'catalog:read' => 'Read products and stock',
+        'catalog:write' => 'Update product stock counts',
         'orders:read' => 'Read order status',
         'orders:write' => 'Create orders',
         'reports:read' => 'Read business reports',

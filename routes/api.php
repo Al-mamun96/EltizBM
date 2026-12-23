@@ -16,6 +16,7 @@ Route::prefix('v1/bot')->middleware(['bot.token', 'throttle:bot-api'])->group(fu
     Route::get('/products', [BotApiController::class, 'products'])->middleware('bot.ability:catalog:read');
     Route::get('/products/{id}', [BotApiController::class, 'product'])->whereNumber('id')->middleware('bot.ability:catalog:read');
     Route::get('/stock', [BotApiController::class, 'stock'])->middleware('bot.ability:catalog:read');
+    Route::patch('/stock/batch', [BotApiController::class, 'updateStockBatch'])->middleware(['bot.ability:catalog:write', 'bot.idempotency']);
     Route::get('/reports/summary', [BotApiController::class, 'reportsSummary'])->middleware('bot.ability:reports:read');
     Route::get('/orders/{orderNumber}', [BotApiController::class, 'orderStatus'])->middleware('bot.ability:orders:read');
     Route::post('/orders', [BotApiController::class, 'storeOrder'])->middleware(['bot.ability:orders:write', 'bot.idempotency']);

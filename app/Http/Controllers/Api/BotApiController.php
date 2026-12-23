@@ -9,6 +9,7 @@ use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Transaction;
+use App\Services\StockService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -171,6 +172,239 @@ class BotApiController extends Controller
         }
 
         return response()->json($this->productStockPayload($product));
+    }
+
+
+    /**
+     * Set exact stock for a batch of products atomically.
+     *
+     * Each item names either an existing product_id (guarded by the exact
+     * expected name/SKU the caller read first, so a stale or mistyped ID can
+     * never land stock on the wrong size/colour) or a create_product spec for
+     * a missing variation row, cloned from a sibling product. An optional
+     * mirror keeps the parent variable product's ProductVariant rows in step,
+     * and parent_stock_updates set a parent shell's stock to its colour total.
+     * Any mismatch rolls the whole batch back: nothing is half-applied.
+     */
+    public function updateStockBatch(Request $request, StockService $stockService)
+    {
+        $bizId = $this->bizId($request);
+        $data = $request->validate([
+            'reason' => 'nullable|string|max:255',
+            'items' => 'required|array|min:1|max:200',
+            'items.*.product_id' => 'nullable|integer|min:1',
+            'items.*.expected_name' => 'nullable|string|max:255',
+            'items.*.expected_sku' => 'nullable|string|max:100',
+            'items.*.new_sku' => 'nullable|string|max:100',
+            'items.*.stock' => 'required|integer|min:0|max:1000000',
+            'items.*.track_stock' => 'nullable|boolean',
+            'items.*.create_product' => 'nullable|array',
+            'items.*.create_product.name' => 'required_with:items.*.create_product|string|max:255',
+            'items.*.create_product.sku' => 'required_with:items.*.create_product|string|max:100',
+            'items.*.create_product.price' => 'nullable|numeric|min:0',
+            'items.*.create_product.clone_product_id' => 'required_with:items.*.create_product|integer|min:1',
+            'items.*.mirror' => 'nullable|array',
+            'items.*.mirror.parent_product_id' => 'required_with:items.*.mirror|integer|min:1',
+            'items.*.mirror.expected_parent_name' => 'nullable|string|max:255',
+            'items.*.mirror.variant_name' => 'required_with:items.*.mirror|string|max:255',
+            'items.*.mirror.variant_sku' => 'nullable|string|max:100',
+            'items.*.mirror.attributes' => 'nullable|array',
+            'parent_stock_updates' => 'nullable|array|max:50',
+            'parent_stock_updates.*.product_id' => 'required|integer|min:1',
+            'parent_stock_updates.*.expected_name' => 'nullable|string|max:255',
+            'parent_stock_updates.*.new_sku' => 'nullable|string|max:100',
+            'parent_stock_updates.*.stock' => 'required|integer|min:0|max:1000000',
+        ]);
+        $reason = trim((string) ($data['reason'] ?? '')) ?: 'Bot stock count';
+
+        $fail = fn (string $message) => response()->json([
+            'error' => ['code' => 'stock_batch_rejected', 'message' => $message],
+        ], 422);
+
+        // Pre-flight every guard before writing anything.
+        $seenIds = [];
+        $seenCreateSkus = [];
+        foreach ($data['items'] as $i => $item) {
+            $hasId = ! empty($item['product_id']);
+            $hasCreate = ! empty($item['create_product']);
+            if ($hasId === $hasCreate) {
+                return $fail("items.{$i}: supply exactly one of product_id or create_product.");
+            }
+            if ($hasId) {
+                if (isset($seenIds[$item['product_id']])) {
+                    return $fail("items.{$i}: duplicate product_id {$item['product_id']}.");
+                }
+                $seenIds[$item['product_id']] = true;
+                $product = Product::where('business_id', $bizId)->find($item['product_id']);
+                if (! $product) {
+                    return $fail("items.{$i}: product {$item['product_id']} not found in this business.");
+                }
+                if (! empty($item['expected_name']) && $product->name !== $item['expected_name']) {
+                    return $fail("items.{$i}: name mismatch for product {$product->id}: expected '{$item['expected_name']}', found '{$product->name}'. Nothing changed.");
+                }
+                if (! empty($item['expected_sku']) && (string) $product->sku !== $item['expected_sku']) {
+                    return $fail("items.{$i}: SKU mismatch for product {$product->id}: expected '{$item['expected_sku']}', found '{$product->sku}'. Nothing changed.");
+                }
+                if ($product->usesVariantStock()) {
+                    return $fail("items.{$i}: '{$product->name}' tracks stock per variant; update its variants instead.");
+                }
+            } else {
+                $create = $item['create_product'];
+                if (isset($seenCreateSkus[$create['sku']])) {
+                    return $fail("items.{$i}: duplicate create SKU '{$create['sku']}'.");
+                }
+                $seenCreateSkus[$create['sku']] = true;
+                $clone = Product::where('business_id', $bizId)->find($create['clone_product_id']);
+                if (! $clone) {
+                    return $fail("items.{$i}: clone product {$create['clone_product_id']} not found in this business.");
+                }
+                $clash = Product::where('business_id', $bizId)->where('name', $create['name'])->first();
+                if ($clash) {
+                    return $fail("items.{$i}: a product named '{$clash->name}' (SKU {$clash->sku}) already exists; refusing to create a duplicate.");
+                }
+                // SKU may currently sit on a parent shell that this same batch
+                // renames away (parent_stock_updates.new_sku); only reject a
+                // clash with a product the batch does not rename.
+                $renamedAway = collect($data['parent_stock_updates'] ?? [])
+                    ->filter(fn ($u) => ! empty($u['new_sku']))->pluck('product_id')->all();
+                $skuClash = Product::where('business_id', $bizId)->where('sku', $create['sku'])
+                    ->whereNotIn('id', $renamedAway ?: [0])->first();
+                if ($skuClash) {
+                    return $fail("items.{$i}: SKU '{$create['sku']}' already used by '{$skuClash->name}'; refusing to create a duplicate.");
+                }
+            }
+            if (! empty($item['mirror'])) {
+                $parent = Product::where('business_id', $bizId)->find($item['mirror']['parent_product_id']);
+                if (! $parent) {
+                    return $fail("items.{$i}: mirror parent {$item['mirror']['parent_product_id']} not found in this business.");
+                }
+                if (! empty($item['mirror']['expected_parent_name']) && $parent->name !== $item['mirror']['expected_parent_name']) {
+                    return $fail("items.{$i}: mirror parent name mismatch: expected '{$item['mirror']['expected_parent_name']}', found '{$parent->name}'. Nothing changed.");
+                }
+            }
+        }
+        foreach ($data['parent_stock_updates'] ?? [] as $i => $update) {
+            $parent = Product::where('business_id', $bizId)->find($update['product_id']);
+            if (! $parent) {
+                return $fail("parent_stock_updates.{$i}: product {$update['product_id']} not found in this business.");
+            }
+            if (! empty($update['expected_name']) && $parent->name !== $update['expected_name']) {
+                return $fail("parent_stock_updates.{$i}: name mismatch for product {$parent->id}: expected '{$update['expected_name']}', found '{$parent->name}'. Nothing changed.");
+            }
+        }
+
+        $result = DB::transaction(function () use ($data, $bizId, $reason, $stockService) {
+            $updated = [];
+            foreach ($data['items'] as $item) {
+                $created = false;
+                if (! empty($item['create_product'])) {
+                    $create = $item['create_product'];
+                    $clone = Product::where('business_id', $bizId)->lockForUpdate()->findOrFail($create['clone_product_id']);
+                    $slug = Str::slug($create['name'].' '.$create['sku']);
+                    if (Product::where('slug', $slug)->exists()) {
+                        $slug .= '-'.strtolower(Str::random(6));
+                    }
+                    $product = Product::create([
+                        'business_id' => $bizId,
+                        'category_id' => $clone->category_id,
+                        'brand_id' => $clone->brand_id,
+                        'name' => $create['name'],
+                        'slug' => $slug,
+                        'sku' => $create['sku'],
+                        'description' => $clone->description,
+                        'price' => $create['price'] ?? $clone->price,
+                        'cost_price' => $clone->cost_price,
+                        'sale_price' => null,
+                        'stock' => 0,
+                        'low_stock_alert' => $clone->low_stock_alert,
+                        'type' => 'simple',
+                        'unit' => $clone->unit,
+                        'weight' => $clone->weight,
+                        'fabric_consumption' => $clone->fabric_consumption,
+                        'images' => $clone->images,
+                        'is_active' => true,
+                        'track_stock' => true,
+                        'track_variant_stock' => false,
+                    ]);
+                    $created = true;
+                } else {
+                    $product = Product::where('business_id', $bizId)->lockForUpdate()->findOrFail($item['product_id']);
+                    if (array_key_exists('track_stock', $item) && $item['track_stock'] !== null
+                        && (bool) $product->track_stock !== (bool) $item['track_stock']) {
+                        $product->update(['track_stock' => (bool) $item['track_stock']]);
+                    }
+                }
+
+                if (! $created && ! empty($item['new_sku']) && (string) $product->sku !== $item['new_sku']) {
+                    $product->update(['sku' => $item['new_sku']]);
+                }
+                $before = (int) $product->stock;
+                $stockService->setStock($bizId, $product->id, (int) $item['stock'], $reason);
+
+                $mirrorRows = 0;
+                if (! empty($item['mirror'])) {
+                    $mirror = $item['mirror'];
+                    $variants = ProductVariant::where('product_id', $mirror['parent_product_id'])
+                        ->where('name', $mirror['variant_name'])->lockForUpdate()->get();
+                    if ($variants->isEmpty()) {
+                        ProductVariant::create([
+                            'product_id' => $mirror['parent_product_id'],
+                            'name' => $mirror['variant_name'],
+                            'sku' => $mirror['variant_sku'] ?? null,
+                            'price' => $product->price,
+                            'cost_price' => $product->cost_price,
+                            'stock' => (int) $item['stock'],
+                            'attributes' => $mirror['attributes'] ?? null,
+                        ]);
+                        $mirrorRows = 1;
+                    } else {
+                        foreach ($variants as $variant) {
+                            $variant->update(['stock' => (int) $item['stock']] + (! empty($mirror['variant_sku']) ? ['sku' => $mirror['variant_sku']] : []));
+                            $mirrorRows++;
+                        }
+                    }
+                }
+
+                $updated[] = [
+                    'product_id' => $product->id,
+                    'name' => $product->name,
+                    'sku' => $product->sku,
+                    'created' => $created,
+                    'stock_before' => $before,
+                    'stock' => (int) $item['stock'],
+                    'track_stock' => (bool) $product->fresh()->track_stock,
+                    'mirror_variant_rows' => $mirrorRows,
+                ];
+            }
+
+            $parents = [];
+            foreach ($data['parent_stock_updates'] ?? [] as $update) {
+                $parent = Product::where('business_id', $bizId)->lockForUpdate()->findOrFail($update['product_id']);
+                if (! empty($update['new_sku']) && (string) $parent->sku !== $update['new_sku']) {
+                    $parent->update(['sku' => $update['new_sku']]);
+                }
+                $before = (int) $parent->stock;
+                $stockService->setStock($bizId, $parent->id, (int) $update['stock'], $reason.' (parent total)');
+                $parents[] = [
+                    'product_id' => $parent->id,
+                    'name' => $parent->name,
+                    'sku' => $parent->fresh()->sku,
+                    'stock_before' => $before,
+                    'stock' => (int) $update['stock'],
+                ];
+            }
+
+            return ['updated' => $updated, 'parent_stock_updates' => $parents];
+        });
+
+        return response()->json([
+            'ok' => true,
+            'reason' => $reason,
+            'updated_count' => count($result['updated']),
+            'total_stock' => collect($result['updated'])->sum('stock'),
+            'data' => $result['updated'],
+            'parent_stock_updates' => $result['parent_stock_updates'],
+        ]);
     }
 
     private function productStockPayload(Product $product): array
