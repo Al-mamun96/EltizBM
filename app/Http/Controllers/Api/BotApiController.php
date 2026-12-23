@@ -195,6 +195,7 @@ class BotApiController extends Controller
             'items.*.product_id' => 'nullable|integer|min:1',
             'items.*.expected_name' => 'nullable|string|max:255',
             'items.*.expected_sku' => 'nullable|string|max:100',
+            'items.*.new_sku' => 'nullable|string|max:100',
             'items.*.stock' => 'required|integer|min:0|max:1000000',
             'items.*.track_stock' => 'nullable|boolean',
             'items.*.create_product' => 'nullable|array',
@@ -211,6 +212,7 @@ class BotApiController extends Controller
             'parent_stock_updates' => 'nullable|array|max:50',
             'parent_stock_updates.*.product_id' => 'required|integer|min:1',
             'parent_stock_updates.*.expected_name' => 'nullable|string|max:255',
+            'parent_stock_updates.*.new_sku' => 'nullable|string|max:100',
             'parent_stock_updates.*.stock' => 'required|integer|min:0|max:1000000',
         ]);
         $reason = trim((string) ($data['reason'] ?? '')) ?: 'Bot stock count';
@@ -256,11 +258,19 @@ class BotApiController extends Controller
                 if (! $clone) {
                     return $fail("items.{$i}: clone product {$create['clone_product_id']} not found in this business.");
                 }
-                $clash = Product::where('business_id', $bizId)
-                    ->where(fn ($q) => $q->where('sku', $create['sku'])->orWhere('name', $create['name']))
-                    ->first();
+                $clash = Product::where('business_id', $bizId)->where('name', $create['name'])->first();
                 if ($clash) {
                     return $fail("items.{$i}: a product named '{$clash->name}' (SKU {$clash->sku}) already exists; refusing to create a duplicate.");
+                }
+                // SKU may currently sit on a parent shell that this same batch
+                // renames away (parent_stock_updates.new_sku); only reject a
+                // clash with a product the batch does not rename.
+                $renamedAway = collect($data['parent_stock_updates'] ?? [])
+                    ->filter(fn ($u) => ! empty($u['new_sku']))->pluck('product_id')->all();
+                $skuClash = Product::where('business_id', $bizId)->where('sku', $create['sku'])
+                    ->whereNotIn('id', $renamedAway ?: [0])->first();
+                if ($skuClash) {
+                    return $fail("items.{$i}: SKU '{$create['sku']}' already used by '{$skuClash->name}'; refusing to create a duplicate.");
                 }
             }
             if (! empty($item['mirror'])) {
@@ -325,6 +335,9 @@ class BotApiController extends Controller
                     }
                 }
 
+                if (! $created && ! empty($item['new_sku']) && (string) $product->sku !== $item['new_sku']) {
+                    $product->update(['sku' => $item['new_sku']]);
+                }
                 $before = (int) $product->stock;
                 $stockService->setStock($bizId, $product->id, (int) $item['stock'], $reason);
 
@@ -346,7 +359,7 @@ class BotApiController extends Controller
                         $mirrorRows = 1;
                     } else {
                         foreach ($variants as $variant) {
-                            $variant->update(['stock' => (int) $item['stock']]);
+                            $variant->update(['stock' => (int) $item['stock']] + (! empty($mirror['variant_sku']) ? ['sku' => $mirror['variant_sku']] : []));
                             $mirrorRows++;
                         }
                     }
@@ -367,11 +380,15 @@ class BotApiController extends Controller
             $parents = [];
             foreach ($data['parent_stock_updates'] ?? [] as $update) {
                 $parent = Product::where('business_id', $bizId)->lockForUpdate()->findOrFail($update['product_id']);
+                if (! empty($update['new_sku']) && (string) $parent->sku !== $update['new_sku']) {
+                    $parent->update(['sku' => $update['new_sku']]);
+                }
                 $before = (int) $parent->stock;
                 $stockService->setStock($bizId, $parent->id, (int) $update['stock'], $reason.' (parent total)');
                 $parents[] = [
                     'product_id' => $parent->id,
                     'name' => $parent->name,
+                    'sku' => $parent->fresh()->sku,
                     'stock_before' => $before,
                     'stock' => (int) $update['stock'],
                 ];
