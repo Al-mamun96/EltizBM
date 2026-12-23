@@ -118,7 +118,7 @@
                             @php $sfShip = $order->shipments->first(); @endphp
                             @if($sfShip)
                                 <span class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-lg" title="{{ $sfShip->tracking_id }}">🚚 Sent</span>
-                            @elseif($isConnected ?? false)
+                            @elseif(($isConnected ?? false) && $order->canSendToSteadfast())
                                 <form method="POST" action="{{ route('steadfast.send-order', $order) }}">
                                     @csrf
                                     <button type="submit" class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-primary-600 hover:bg-primary-700 text-white rounded-lg active:scale-95 transition-all">🚚 Send</button>
@@ -168,7 +168,7 @@
                 @php $sfShip = $order->shipments->first(); @endphp
                 @if($sfShip)
                     <span class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-lg">🚚 Sent</span>
-                @elseif($isConnected ?? false)
+                @elseif(($isConnected ?? false) && $order->canSendToSteadfast())
                     <form method="POST" action="{{ route('steadfast.send-order', $order) }}">
                         @csrf
                         <button type="submit" class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-primary-600 hover:bg-primary-700 text-white rounded-lg active:scale-95 transition-all">🚚 Send to Steadfast</button>
