@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AccountCategory;
 use App\Models\Business;
 use App\Models\BusinessAutomation;
+use App\Models\Employee;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
@@ -360,5 +361,27 @@ class BusinessAutomationTest extends TestCase
         $this->patchJson('/api/v1/bot/orders/'.$number, ['historical' => true, 'paid_amount' => 9999],
             $this->headers('reconcile-overpay'))->assertUnprocessable();
         $this->assertSame(116.0, (float) Order::firstOrFail()->total);
+    }
+
+    public function test_bot_can_find_employee_and_record_payroll_payment(): void
+    {
+        $this->configure(['transactions:write']);
+        $employee = Employee::create(['business_id' => $this->owner->business_id, 'name' => 'MD Kawsar Khan', 'status' => 'active']);
+        Employee::create(['business_id' => $this->otherOwner->business_id, 'name' => 'MD Kawsar Khan', 'status' => 'active']);
+
+        $this->getJson('/api/v1/bot/employees?search=Kawsar', $this->headers())
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $employee->id);
+
+        $payload = ['type' => 'salary', 'amount' => '57465', 'payment_date' => '2026-10-31', 'payment_method' => 'cash'];
+        $this->postJson("/api/v1/bot/employees/{$employee->id}/payments", $payload, $this->headers('payroll-kawsar-oct'))
+            ->assertCreated()->assertJsonPath('employee_name', 'MD Kawsar Khan')->assertJsonPath('type', 'salary');
+        // Idempotent replay does not duplicate.
+        $this->postJson("/api/v1/bot/employees/{$employee->id}/payments", $payload, $this->headers('payroll-kawsar-oct'))->assertCreated();
+        $this->assertDatabaseCount('employee_payments', 1);
+        $this->assertDatabaseHas('transactions', ['title' => 'Salary payment to MD Kawsar Khan', 'amount' => 57465]);
+
+        $this->getJson("/api/v1/bot/employees/{$employee->id}/payments?from=2026-10-01&to=2026-10-31", $this->headers())
+            ->assertOk()->assertJsonCount(1, 'data');
+        $this->postJson('/api/v1/bot/employees/999999/payments', $payload, $this->headers('payroll-missing'))->assertNotFound();
     }
 }
