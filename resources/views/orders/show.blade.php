@@ -193,7 +193,7 @@
                 </div>
                 @endforeach
             </div>
-            @elseif($isConnected ?? false)
+            @elseif(($isConnected ?? false) && $order->canSendToSteadfast())
             {{-- Send to Steadfast (any order that isn't shipped yet) --}}
             <div class="bg-white dark:bg-slate-800 rounded-xl border border-gray-100 dark:border-slate-700 p-4">
                 <div class="flex items-center justify-between mb-2">

@@ -244,6 +244,10 @@ class SteadfastController extends Controller
     {
         abort_if($order->business_id !== auth()->user()->business_id, 403);
 
+        if (!$order->canSendToSteadfast()) {
+            return back()->with('error', 'POS order Steadfast e pathano jay na.');
+        }
+
         $service = $this->getService();
         if (!$service) {
             return back()->with('error', 'Steadfast is not connected.');
@@ -300,7 +304,9 @@ class SteadfastController extends Controller
 
         $orders = Order::where('business_id', $bizId)
             ->whereIn('id', $request->order_ids)
-            ->get();
+            ->get()
+            ->filter(fn ($order) => $order->canSendToSteadfast())
+            ->values();
 
         if ($orders->isEmpty()) {
             return back()->with('error', 'No orders found.');

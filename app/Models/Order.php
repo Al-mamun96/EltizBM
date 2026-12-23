@@ -55,6 +55,12 @@ class Order extends Model {
     public function items() { return $this->hasMany(OrderItem::class); }
     public function shipments() { return $this->hasMany(Shipment::class); }
     public function createdBy() { return $this->belongsTo(User::class, 'created_by'); }
+    /** POS sales are in-store; never offer courier dispatch for them. */
+    public function isPos(): bool
+    {
+        return $this->source === 'pos' || str_starts_with((string) $this->order_number, 'POS-');
+    }
+    public function canSendToSteadfast(): bool { return !$this->isPos(); }
     public function isPaid(): bool { return $this->payment_status === 'paid'; }
     public function hasDue(): bool { return $this->due_amount > 0; }
     public function scopeToday($q) { return $q->whereDate('created_at', today()); }
