@@ -78,13 +78,89 @@ function detectIntent(text, sheet) {
 
 const SCREENSHOT_REPLY = 'আসসালামু আলাইকুম, কোন প্রোডাক্টটির দাম জানতে চাচ্ছেন? অনুগ্রহ করে ওই প্রোডাক্টের স্ক্রিনশট বা ছবি পাঠান, আমি দাম ও সাইজ জানিয়ে দিচ্ছি।';
 
-// Routing: direct (Gemma drafts, ERP guard sends), clarify/continue/
-// screenshot (deterministic safe text, direct), handover (human).
-function route({ text, sheet, hasImage, hasContext }) {
+// --- Fast path: deterministic template replies, no Gemma call. ----------
+// Simple intents answered from sheet + live ERP catalog rows in <1s.
+// Anything ambiguous returns null and falls through to Gemma/handover.
+// Every number quoted comes from sheet/FAQ/live ERP, so the ERP number
+// validator (AiDirectReplyGuard) still passes.
+const faqAnswer = (sheet, topic) => {
+  const row = (sheet?.faq || []).find(f => f.topic === topic);
+  return row && row.answer_bn && !/NEEDS_OWNER_DATA/i.test(row.answer_bn) ? String(row.answer_bn).trim() : '';
+};
+const bnNum = n => Number(n).toLocaleString('en-IN');
+// Single authoritative price: live ERP rows win; sheet only when it lists
+// exactly one price. Multi-price (size/volume tiers) -> null (Gemma/human).
+function singlePrice(product, liveRows) {
+  const live = [...new Set((liveRows || []).flatMap(r => [r.price, r.current_price, ...(r.variants || []).map(v => v.price)])
+    .map(Number).filter(v => Number.isFinite(v) && v > 0))];
+  if (live.length === 1) return live[0];
+  if (live.length > 1) return null;
+  const sheetPrices = splitList(product?.all_erp_prices).map(Number).filter(v => v > 0);
+  if (sheetPrices.length === 1) return sheetPrices[0];
+  const p = Number(product?.price_bdt);
+  return sheetPrices.length === 0 && p > 0 ? p : null;
+}
+const isCodQuestion = text => {
+  const norm = ' ' + normText(text) + ' ';
+  const has = words => words.some(w => norm.includes(' ' + normText(w) + ' '));
+  return has(['cod', 'cash on delivery', 'cash on delivary', 'kash on delivery', 'ক্যাশ অন ডেলিভারি', 'পণ্য হাতে পেয়ে', 'hate peye taka', 'hate pele taka'])
+    && !has(['bkash', 'nagad', 'rocket', 'advance', 'বিকাশ', 'নগদ', 'অগ্রিম']);
+};
+// Returns {reply, intent, confidence} or null. clearTop = verified match.
+function fastReply({ text, sheet, intent, clearTop, liveRows }) {
+  const product = clearTop?.product || null;
+  const price = product ? singlePrice(product, liveRows) : null;
+  if (isCodQuestion(text)) {
+    const cod = faqAnswer(sheet, 'payment_cod');
+    if (cod) return { intent: 'faq', confidence: 0.95, reply: 'আসসালামু আলাইকুম, ' + cod + '।' };
+    return null;
+  }
+  if (intent === 'delivery') {
+    const inside = faqAnswer(sheet, 'delivery_charge_inside_dhaka');
+    const outside = faqAnswer(sheet, 'delivery_charge_outside_dhaka');
+    if (!inside || !outside) return null;
+    let reply = 'আসসালামু আলাইকুম, ' + inside + '। ' + outside + '।';
+    if (product && price) reply += ' ' + product.canonical_name + ' এর দাম ' + bnNum(price) + ' টাকা।';
+    return { intent: 'delivery', confidence: 0.95, reply };
+  }
+  if (!product) return null;
+  if (intent === 'price') {
+    if (!price) return null; // tiered/unknown price: never guess
+    const sizes = splitList(product.sizes);
+    let reply = 'আসসালামু আলাইকুম, ' + product.canonical_name + ' এর দাম ' + bnNum(price) + ' টাকা।';
+    if (sizes.length) reply += ' সাইজ পাওয়া যায়: ' + sizes.join(', ') + '।';
+    const colors = splitList(product.colors);
+    if (colors.length) reply += ' কালার: ' + colors.join(', ') + '।';
+    return { intent: 'price', confidence: 0.95, reply };
+  }
+  if (intent === 'size') {
+    // A specific size in the question ("54/21 ache?") is a stock question:
+    // live availability stays with Gemma + live rows, not a template.
+    if (/\d+\s*\/\s*\d+/.test(String(text || ''))) return null;
+    const row = (sheet?.size_data || []).find(s => s.canonical_name === product.canonical_name);
+    const sizes = splitList(row?.available_sizes || product.sizes);
+    if (!sizes.length) return null;
+    let reply = 'আসসালামু আলাইকুম, ' + product.canonical_name + ' এর সাইজ হয়: ' + sizes.join(', ') + (sizes.length <= 12 ? ' (' + sizes.length + 'টি সাইজ)' : '') + '।';
+    if (row?.size_format_meaning && !/no size/i.test(row.size_format_meaning)) reply += ' ' + row.size_format_meaning + '।';
+    if (price) reply += ' দাম ' + bnNum(price) + ' টাকা।';
+    return { intent: 'size', confidence: 0.95, reply };
+  }
+  return null;
+}
+
+// Routing: fast (deterministic template, no Gemma), direct (Gemma drafts,
+// ERP guard sends), clarify/continue/screenshot (deterministic safe text,
+// direct), handover (human). Image/voice events never take the fast path:
+// the product must be read from the media first.
+function route({ text, sheet, hasImage, hasAudio, hasContext, liveRows }) {
   const intent = detectIntent(text, sheet);
   const matches = matchSheet(text, sheet);
   const top = matches[0], runner = matches[1];
   const clear = top && top.score >= 0.85 && (!runner || top.score - runner.score >= 0.08);
+  if (!hasImage && !hasAudio && intent !== 'complaint' && intent !== 'order') {
+    const fast = fastReply({ text, sheet, intent, clearTop: clear ? top : null, liveRows });
+    if (fast) return { action: 'fast', intent: fast.intent, matches, reply: fast.reply, confidence: fast.confidence, reason: 'Deterministic fast-path template from sheet/live ERP; no model call.' };
+  }
   if (['complaint', 'payment', 'order'].includes(intent)) {
     return { action: 'handover', intent, matches, reason: 'Sensitive intent always goes to a human.' };
   }
@@ -105,5 +181,5 @@ function route({ text, sheet, hasImage, hasContext }) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { normText, phonetic, tokensOf, tokenSim, matchSheet, detectIntent, route, SCREENSHOT_REPLY };
+  module.exports = { normText, phonetic, tokensOf, tokenSim, matchSheet, detectIntent, route, fastReply, singlePrice, isCodQuestion, SCREENSHOT_REPLY };
 }
