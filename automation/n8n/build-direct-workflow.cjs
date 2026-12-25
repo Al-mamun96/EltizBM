@@ -56,17 +56,19 @@ const history = (claim.event.conversation_history || []).slice(-10);
 // Comment on a product post: caption identifies the product, so match
 // against comment + caption and never screenshot-ask in that case.
 const matchText = [text, postText, ...history.filter(h => h.direction === 'customer').slice(-3).map(h => h.text)].join(' ');
-const routed = route({ text: matchText, sheet, hasImage: Boolean(media.has_image), hasContext: Boolean(postText || claim.event.product_context) });
 const intent = detectIntent(text, sheet);
-const top = routed.matches[0] || null;
-// Live ERP stock for the matched product's ERP rows (sheet stock is never quoted).
-const erpIds = top ? String(top.product.erp_ids || '').split(/[^0-9]+/).filter(Boolean).map(Number) : [];
+// Live ERP rows for the best sheet match first, so the fast path can quote
+// the live price (sheet stock is never quoted).
+const preTop = matchSheet(matchText, sheet)[0] || null;
+const erpIds = preTop ? String(preTop.product.erp_ids || '').split(/[^0-9]+/).filter(Boolean).map(Number) : [];
 const liveRows = catalog.filter(p => erpIds.includes(p.id)).slice(0, 60).map(p => ({
   name: p.name, price: p.current_price, in_stock: p.in_stock, stock_status: p.stock_status,
   variants: (p.variants || []).slice(0, 24).map(v => ({ name: v.name, attributes: v.attributes, price: v.price, in_stock: v.in_stock, stock_status: v.stock_status })),
 }));
+const routed = route({ text: matchText, sheet, hasImage: Boolean(media.has_image), hasAudio: media.media_kind === 'audio', hasContext: Boolean(postText || claim.event.product_context), liveRows });
+const top = routed.matches[0] || null;
 const sizeRow = top ? (sheet.size_data || []).find(s => s.canonical_name === top.product.canonical_name) : null;
-const deterministic = ['screenshot_ask', 'clarify', 'continue'].includes(routed.action)
+const deterministic = ['fast', 'screenshot_ask', 'clarify', 'continue'].includes(routed.action)
   ? { decision: 'send', draft: routed.reply, reason: routed.reason, confidence: routed.confidence || 0.9, intent: routed.intent }
   : null;
 const productVerified = routed.action === 'direct' && top && top.score >= 0.85;
@@ -134,6 +136,73 @@ delete wf.connections['Save for review'];
 save.onError = 'continueRegularOutput';
 const apply = wf.nodes.find(n => n.name === 'Apply enabled product rule');
 if (apply) apply.onError = 'continueRegularOutput';
+
+// Webhook trigger alongside the 5-minute schedule fallback. ERP
+// NotifyN8nFacebookEvent POSTs {event:'facebook.event_received',...} to
+// settings.n8n_webhook_url (ERP Settings > Automation) signed with
+// X-Eltiz-Signature; payload carries no customer text, claim stays
+// authenticated + idempotent, so webhook/schedule overlap cannot duplicate.
+// Set ERP n8n_webhook_url to https://n8n.leen.com.bd/webhook/eltiz-facebook-event
+if (!wf.nodes.some(n => n.name === 'ERP push webhook')) {
+  const claimPos = wf.nodes.find(n => n.name === 'Claim event').position;
+  wf.nodes.push(
+    { parameters: { httpMethod: 'POST', path: 'eltiz-facebook-event', responseMode: 'onReceived', options: {} },
+      id: 'erp-push-webhook', name: 'ERP push webhook', type: 'n8n-nodes-base.webhook', typeVersion: 2,
+      position: [claimPos[0] - 440, claimPos[1] + 160] },
+    { parameters: { jsCode: "return $input.all().filter(i => (i.json.body?.event || i.json.event) === 'facebook.event_received');" },
+      id: 'valid-push-event', name: 'Valid push event', type: 'n8n-nodes-base.code', typeVersion: 2,
+      position: [claimPos[0] - 220, claimPos[1] + 160] },
+  );
+  wf.connections['ERP push webhook'] = { main: [[{ node: 'Valid push event', type: 'main', index: 0 }]] };
+  wf.connections['Valid push event'] = { main: [[{ node: 'Claim event', type: 'main', index: 0 }]] };
+}
+
+// Image downscale before Gemma vision: full-size phone photos were the
+// slowest path (~111s observed). Download -> Edit Image resize max 768px
+// (only if larger) -> base64 data URL into the vision request. Every step
+// continues on error and falls back to the original FB CDN URL, so a
+// missing GraphicsMagick in the n8n container degrades to today's behaviour
+// instead of breaking image handling.
+const hasImage = wf.nodes.find(n => n.name === 'Has image');
+const gemmaImage = wf.nodes.find(n => n.name === 'Local Gemma image');
+if (hasImage && gemmaImage && !wf.nodes.some(n => n.name === 'Resize image 768')) {
+  const [hx, hy] = hasImage.position;
+  wf.nodes.push(
+    { parameters: { method: 'GET', url: '={{ $json.image_url }}',
+        options: { timeout: 30000, response: { response: { responseFormat: 'file', outputPropertyName: 'data' } } } },
+      id: 'download-image', name: 'Download image', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2,
+      position: [hx + 220, hy], onError: 'continueRegularOutput' },
+    { parameters: { operation: 'resize', dataPropertyName: 'data', width: 768, height: 768, resizeOption: 'onlyIfLarger', options: { format: 'jpeg', quality: 80 } },
+      id: 'resize-image-768', name: 'Resize image 768', type: 'n8n-nodes-base.editImage', typeVersion: 1,
+      position: [hx + 440, hy], onError: 'continueRegularOutput' },
+    { parameters: { jsCode: `
+const media = $('Prepare media').first().json;
+const req = JSON.parse(JSON.stringify(media.vision_request));
+try {
+  const bin = $input.first().binary?.data;
+  let b64 = '';
+  if (bin?.data && typeof bin.data === 'string' && bin.data.length > 100) b64 = bin.data;
+  else if (bin) { const buf = await this.helpers.getBinaryDataBuffer(0, 'data'); b64 = buf.toString('base64'); }
+  // Cap payload: a resized 768px jpeg is well under this; anything larger
+  // means resize did not happen, keep the original URL instead.
+  if (b64 && b64.length < 1500000) {
+    req.messages[1].content[1].image_url.url = 'data:image/jpeg;base64,' + b64;
+  }
+} catch (_) {}
+return [{ json: { vision_request: req } }];
+` },
+      id: 'build-vision-request', name: 'Build vision request', type: 'n8n-nodes-base.code', typeVersion: 2,
+      position: [hx + 660, hy] },
+  );
+  wf.connections['Has image'].main[0] = [{ node: 'Download image', type: 'main', index: 0 }];
+  wf.connections['Download image'] = { main: [[{ node: 'Resize image 768', type: 'main', index: 0 }]] };
+  wf.connections['Resize image 768'] = { main: [[{ node: 'Build vision request', type: 'main', index: 0 }]] };
+  wf.connections['Build vision request'] = { main: [[{ node: 'Local Gemma image', type: 'main', index: 0 }]] };
+}
+
+// Vision extraction output is small JSON; 800 tokens only adds latency.
+const prepMedia = wf.nodes.find(n => n.name === 'Prepare media');
+if (prepMedia) prepMedia.parameters.jsCode = prepMedia.parameters.jsCode.replace('max_tokens: 800', 'max_tokens: 400');
 
 fs.writeFileSync(output, JSON.stringify(wf, null, 1));
 console.log('wrote', output, wf.nodes.length, 'nodes');

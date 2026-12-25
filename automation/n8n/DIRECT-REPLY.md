@@ -35,6 +35,41 @@ Connects the ERP+website knowledge sheet to Facebook comment/inbox replies.
   additions, then re-imports the sheet. Knowledge-base learning, not model
   retraining.
 
+## Speed (fast path, webhook, image resize)
+
+- Fast path (`fastReply` in `sheet-match.cjs`): generic-price screenshot
+  ask, clear-match product price, size list, delivery charge and COD are
+  answered deterministically from sheet + live ERP catalog rows with Bangla
+  templates — no Gemma call. Tiered/multi-price products, specific-size
+  stock questions, image/voice events, complaints, orders and non-COD
+  payment never take the fast path. Numbers come only from sheet/FAQ/live
+  ERP, so the ERP number validator still applies.
+- Webhook trigger: ERP already pushes on every Facebook event
+  (`NotifyN8nFacebookEvent`) when `n8n_webhook_url` is set in ERP
+  Settings > Automation. Set it to
+  `https://n8n.leen.com.bd/webhook/eltiz-facebook-event` (the workflow's
+  "ERP push webhook" node path). Payload contains no customer text; n8n
+  still claims through the authenticated bot API, and the claim lease makes
+  webhook + 5-minute schedule overlap duplicate-safe. Without the setting,
+  the workflow runs schedule-only (up to 5 min delay). The optional
+  `n8n_webhook_secret` signs the push (`X-Eltiz-Signature`); the workflow
+  does not verify it today because the push carries no data and cannot
+  trigger a send by itself — claim auth is the real gate.
+- Image resize: customer image is downloaded in n8n, resized to max 768px
+  (Edit Image node, only if larger, jpeg q80) and sent to Gemma as a data
+  URL. Download/resize failures continue with the original FB CDN URL, so
+  a missing GraphicsMagick in the n8n container degrades to the old
+  behaviour. Vision `max_tokens` is 400.
+
+Expected latency (event claimed -> reply saved/sent):
+
+| Case | Before | After |
+| --- | --- | --- |
+| Generic price / clear price / size / delivery / COD | schedule wait 0-5 min + Gemma 10-30s | webhook ~seconds + template <1s (schedule fallback still 0-5 min if webhook URL unset) |
+| Ambiguous/complex text | schedule + Gemma 10-30s | webhook + Gemma 10-30s |
+| Image | schedule + vision up to ~111s (full-size) | webhook + resize + vision, target 15-40s |
+| Voice | schedule + Shobdo + Gemma | webhook + Shobdo + Gemma (unchanged model time) |
+
 ## Safety gates
 
 - Direct send additionally requires the `facebook:send` bot ability. Without
