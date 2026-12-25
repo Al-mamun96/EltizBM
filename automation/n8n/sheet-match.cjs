@@ -72,7 +72,7 @@ function detectIntent(text, sheet) {
   if (has(['delivery', 'delivary', 'charge', 'courier', 'ডেলিভারি', 'চার্জ', 'কুরিয়ার', 'pathaben', 'পাঠাবেন'])) return 'delivery';
   if (has(['stock', 'ache ki', 'ase ki', 'available', 'আছে কি', 'আছে', 'pawa jabe', 'পাওয়া যাবে'])) return 'stock';
   if (has(['size', 'saij', 'সাইজ', 'map', 'মাপ'])) return 'size';
-  if (has(priceWords) || has(['dam', 'price', 'koto', 'দাম', 'কত'])) return 'price';
+  if (has(priceWords) || has(['dam', 'price', 'koto', 'kto', 'kt', 'kot', 'kto taka', 'dam kto', 'price kto', 'দাম', 'কত'])) return 'price';
   return 'unknown';
 }
 
