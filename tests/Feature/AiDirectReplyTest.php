@@ -42,7 +42,7 @@ class AiDirectReplyTest extends TestCase
                 'price_keywords' => ['banglish' => ['dam koto', 'price koto']],
             ],
         ]);
-        Product::create(['business_id' => $this->business->id, 'name' => 'Al Arab Lux', 'sku' => 'AL1', 'price' => 2350, 'stock' => 5, 'is_active' => true, 'track_stock' => true]);
+        Product::create(['business_id' => $this->business->id, 'name' => 'Al Arab Lux', 'slug' => 'al-arab-lux', 'sku' => 'AL1', 'price' => 2350, 'stock' => 5, 'is_active' => true, 'track_stock' => true]);
         Http::preventStrayRequests();
     }
 
