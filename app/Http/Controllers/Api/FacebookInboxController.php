@@ -48,7 +48,7 @@ class FacebookInboxController extends Controller
                 $senderHash = $event->sender_hash ?: $this->senderHash($event);
                 $event->update([
                     'status' => 'processing', 'attempts' => $event->attempts + 1,
-                    'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addMinutes(10),
+                    'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addMinutes(30),
                     'sender_hash' => $senderHash,
                 ]);
                 if (! AiConversationMemory::where('event_id', $event->id)->where('direction', 'customer')->exists()) {
@@ -171,7 +171,7 @@ class FacebookInboxController extends Controller
 
         $prepared = DB::transaction(function () use ($request, $id, $data, $business, $abilities, $guard) {
             $event = FacebookInboxEvent::where('business_id', $business)->whereKey($id)->lockForUpdate()->firstOrFail();
-            abort_unless($event->status === 'processing' && $event->lease_until?->isFuture() && hash_equals($event->lease_hash ?? '', hash('sha256', $data['lease_token'])), 409);
+            abort_unless($event->status === 'processing' && $event->lease_until?->isFuture() && hash_equals($event->lease_hash ?? '', hash('sha256', $data['lease_token'])), 409, 'Event lease expired or already processed.');
 
             $intent = (string) ($data['intent'] ?? 'unknown');
             $send = false;
@@ -225,7 +225,20 @@ class FacebookInboxController extends Controller
         $confirmation = $prepared['event']->kind === 'comment'
             ? 'আসসালামু আলাইকুম, বিস্তারিত আপনার ইনবক্সে পাঠানো হয়েছে। অনুগ্রহ করে ইনবক্স চেক করুন।'
             : null;
-        $reply = $sender->send($business, $id, (string) $data['draft'], null, 'ai_direct', $confirmation);
+        try {
+            $reply = $sender->send($business, $id, (string) $data['draft'], null, 'ai_direct', $confirmation);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            // Send-side validation (expired 24h window, empty/oversize text,
+            // already replied) must never error the batch: park as handover.
+            $message = collect($e->errors())->flatten()->first() ?: 'Direct send was not possible.';
+            FacebookInboxEvent::where('business_id', $business)->whereKey($id)
+                ->whereIn('status', ['review', 'handover', 'sending'])
+                ->update(['status' => 'handover', 'reason' => mb_substr('Direct send blocked: '.$message, 0, 500)]);
+            AiConversationMemory::where('business_id', $business)->where('event_id', $id)
+                ->where('outcome', 'direct_send_pending')->update(['outcome' => 'handover']);
+
+            return response()->json(['id' => $id, 'status' => 'handover', 'sent' => false]);
+        }
         $sent = $reply->status === 'sent';
         AiConversationMemory::where('business_id', $business)->where('event_id', $id)
             ->where('outcome', 'direct_send_pending')
