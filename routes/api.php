@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AiSheetController;
 use App\Http\Controllers\Api\BotAccountingController;
 use App\Http\Controllers\Api\BotApiController;
 use App\Http\Controllers\Api\FacebookInboxController;
@@ -27,6 +28,9 @@ Route::prefix('v1/bot')->middleware(['bot.token', 'throttle:bot-api'])->group(fu
     Route::get('/employees/{id}/payments', [BotAccountingController::class, 'employeePayments'])->whereNumber('id')->middleware('bot.ability:transactions:write');
     Route::post('/employees/{id}/payments', [BotAccountingController::class, 'storeEmployeePayment'])->whereNumber('id')->middleware(['bot.ability:transactions:write', 'bot.idempotency']);
     Route::get('/automation/config', [BotAccountingController::class, 'configuration'])->middleware('bot.ability:automation:read');
+    Route::get('/ai-sheet', [AiSheetController::class, 'sheet'])->middleware('bot.ability:automation:write');
+    Route::post('/ai-conversations/context', [AiSheetController::class, 'context'])->middleware('bot.ability:automation:write');
+    Route::post('/ai-conversations/{id}/correction', [AiSheetController::class, 'correction'])->whereNumber('id')->middleware('bot.ability:automation:write');
 });
 
 Route::get('/webhooks/facebook', [FacebookWebhookController::class, 'verify']);

@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AiConversationMemory;
 use App\Models\FacebookInboxEvent;
+use App\Services\AiDirectReplyGuard;
+use App\Services\FacebookReplySender;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -48,6 +51,15 @@ class FacebookInboxController extends Controller
                     'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addMinutes(10),
                     'sender_hash' => $senderHash,
                 ]);
+                if (! AiConversationMemory::where('event_id', $event->id)->where('direction', 'customer')->exists()) {
+                    AiConversationMemory::log([
+                        'business_id' => $business, 'page_id' => $event->page_id,
+                        'sender_hash' => $senderHash, 'event_id' => $event->id,
+                        'direction' => 'customer', 'kind' => $event->kind,
+                        'text' => mb_substr((string) ($event->payload['text'] ?? ''), 0, 2000) ?: null,
+                        'outcome' => 'claimed',
+                    ]);
+                }
                 $out[] = ['event' => $this->eventPayload($event->fresh(), $senderHash), 'lease_token' => $lease];
             }
 
@@ -141,10 +153,12 @@ class FacebookInboxController extends Controller
         return $sender !== '' && $sender !== '0' ? hash('sha256', $sender) : null;
     }
 
-    public function draft(Request $request, int $id)
+    public function draft(Request $request, int $id, AiDirectReplyGuard $guard, FacebookReplySender $sender)
     {
-        $data = $request->validate(['lease_token' => 'required|string|size:64', 'decision' => ['required', Rule::in(['review', 'handover'])],
+        $data = $request->validate(['lease_token' => 'required|string|size:64', 'decision' => ['required', Rule::in(['review', 'handover', 'send'])],
             'draft' => 'nullable|string|max:2000', 'reason' => 'required|string|max:500', 'confidence' => 'required|numeric|min:0|max:1',
+            'intent' => 'nullable|string|max:48', 'matched_product' => 'nullable|string|max:255',
+            'match_score' => 'nullable|numeric|min:0|max:1', 'slots' => 'nullable|array',
             // Voice-note transcript from the n8n media branch. Stored in the
             // encrypted payload so the owner-enabled product rule can match
             // it against the same allowlisted intents as typed text. Image
@@ -152,11 +166,32 @@ class FacebookInboxController extends Controller
             // based solely on what a model thinks an image shows.
             'media_transcript' => 'nullable|string|max:2000']);
 
-        return DB::transaction(function () use ($request, $id, $data) {
-            $event = FacebookInboxEvent::where('business_id', $request->attributes->get('business_id'))->whereKey($id)->lockForUpdate()->firstOrFail();
+        $business = (int) $request->attributes->get('business_id');
+        $abilities = $request->attributes->get('bot_automation')->abilities ?? [];
+
+        $prepared = DB::transaction(function () use ($request, $id, $data, $business, $abilities, $guard) {
+            $event = FacebookInboxEvent::where('business_id', $business)->whereKey($id)->lockForUpdate()->firstOrFail();
             abort_unless($event->status === 'processing' && $event->lease_until?->isFuture() && hash_equals($event->lease_hash ?? '', hash('sha256', $data['lease_token'])), 409);
-            $status = $data['decision'] === 'review' && $data['confidence'] >= 0.85 && ! empty($data['draft']) ? 'review' : 'handover';
-            $update = ['status' => $status, 'draft' => $data['draft'] ?? null, 'reason' => $data['reason'], 'lease_hash' => null, 'lease_until' => null];
+
+            $intent = (string) ($data['intent'] ?? 'unknown');
+            $send = false;
+            $reason = $data['reason'];
+            if ($data['decision'] === 'send') {
+                if (! in_array('facebook:send', $abilities, true)) {
+                    $reason = 'Direct send blocked: facebook:send ability is not enabled. '.$reason;
+                } else {
+                    $check = $guard->check($business, $intent, (float) $data['confidence'],
+                        (string) ($data['draft'] ?? ''), (string) ($event->payload['text'] ?? ''));
+                    $send = $check['ok'];
+                    if (! $send) {
+                        $reason = 'Direct send blocked: '.$check['reason'].' '.$reason;
+                    }
+                }
+            }
+
+            $status = $send ? 'review'
+                : ($data['decision'] === 'review' && $data['confidence'] >= 0.85 && ! empty($data['draft']) ? 'review' : 'handover');
+            $update = ['status' => $status, 'draft' => $data['draft'] ?? null, 'reason' => mb_substr($reason, 0, 500), 'lease_hash' => null, 'lease_until' => null];
             $transcript = trim((string) ($data['media_transcript'] ?? ''));
             $hasAudio = collect($event->payload['attachments'] ?? [])
                 ->contains(fn ($a) => ($a['type'] ?? '') === 'audio');
@@ -167,8 +202,36 @@ class FacebookInboxController extends Controller
             }
             $event->update($update);
 
-            return response()->json(['id' => $event->id, 'status' => $event->status, 'sent' => false]);
+            AiConversationMemory::log([
+                'business_id' => $business, 'page_id' => $event->page_id,
+                'sender_hash' => $event->sender_hash, 'event_id' => $event->id,
+                'direction' => 'page', 'kind' => $event->kind,
+                'text' => $data['draft'] ?? null, 'intent' => $intent,
+                'matched_product' => $data['matched_product'] ?? null,
+                'match_score' => $data['match_score'] ?? null,
+                'slots' => $data['slots'] ?? null,
+                'outcome' => $send ? 'direct_send_pending' : $status,
+            ]);
+
+            return ['event' => $event->fresh(), 'send' => $send, 'status' => $status];
         });
+
+        if (! $prepared['send']) {
+            return response()->json(['id' => $id, 'status' => $prepared['status'], 'sent' => false]);
+        }
+
+        // Comment events: details go to the commenter's inbox via private
+        // reply (one per comment), with only a short public confirmation.
+        $confirmation = $prepared['event']->kind === 'comment'
+            ? 'আসসালামু আলাইকুম, বিস্তারিত আপনার ইনবক্সে পাঠানো হয়েছে। অনুগ্রহ করে ইনবক্স চেক করুন।'
+            : null;
+        $reply = $sender->send($business, $id, (string) $data['draft'], null, 'ai_direct', $confirmation);
+        $sent = $reply->status === 'sent';
+        AiConversationMemory::where('business_id', $business)->where('event_id', $id)
+            ->where('outcome', 'direct_send_pending')
+            ->update(['outcome' => $sent ? 'sent' : 'send_'.$reply->status]);
+
+        return response()->json(['id' => $id, 'status' => $sent ? 'sent' : $prepared['event']->fresh()->status, 'sent' => $sent]);
     }
 
     public function automatic(Request $request, int $id, \App\Services\FacebookAutomaticReply $replies)
