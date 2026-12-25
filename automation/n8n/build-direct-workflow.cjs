@@ -56,7 +56,7 @@ const history = (claim.event.conversation_history || []).slice(-10);
 // Comment on a product post: caption identifies the product, so match
 // against comment + caption and never screenshot-ask in that case.
 const matchText = [text, postText, ...history.filter(h => h.direction === 'customer').slice(-3).map(h => h.text)].join(' ');
-const routed = route({ text: matchText, sheet, hasImage: Boolean(media.has_image), hasContext: Boolean(postText || claim.event.product_context || history.length) });
+const routed = route({ text: matchText, sheet, hasImage: Boolean(media.has_image), hasContext: Boolean(postText || claim.event.product_context) });
 const intent = detectIntent(text, sheet);
 const top = routed.matches[0] || null;
 // Live ERP stock for the matched product's ERP rows (sheet stock is never quoted).
@@ -122,12 +122,18 @@ result.reason = result.reason.slice(0, 500);
 return [{ json: { event_id: p.event_id, lease_token: p.lease_token, media_transcript: p.media_transcript || '', matched_product: p.matched_product || '', match_score: p.match_score || 0, ...result } }];
 `;
 
-const save = wf.nodes.find(n => n.name === 'Save for review');
+const claimNode = wf.nodes.find(n => n.name === 'Claim event');
+if (claimNode) claimNode.parameters.jsonBody = '={{ {limit:3} }}';
+const save = wf.nodes.find(n => n.name === 'Save for review') || wf.nodes.find(n => n.name === 'Save or direct send');
 save.name = 'Save or direct send';
 save.parameters.jsonBody = "={{ {lease_token:$json.lease_token,decision:$json.decision,draft:$json.draft,reason:$json.reason,confidence:$json.confidence,intent:$json.intent,matched_product:$json.matched_product,match_score:$json.match_score,media_transcript:$json.media_transcript || ''} }}";
 wf.connections['Validate draft'] = { main: [[{ node: 'Save or direct send', type: 'main', index: 0 }]] };
-wf.connections['Save or direct send'] = wf.connections['Save for review'];
+if (wf.connections['Save for review']) wf.connections['Save or direct send'] = wf.connections['Save for review'];
 delete wf.connections['Save for review'];
+// One event failing must never kill the batch: continue with regular output.
+save.onError = 'continueRegularOutput';
+const apply = wf.nodes.find(n => n.name === 'Apply enabled product rule');
+if (apply) apply.onError = 'continueRegularOutput';
 
 fs.writeFileSync(output, JSON.stringify(wf, null, 1));
 console.log('wrote', output, wf.nodes.length, 'nodes');

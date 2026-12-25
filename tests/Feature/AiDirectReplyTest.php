@@ -123,6 +123,23 @@ class AiDirectReplyTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_handover_with_empty_draft_saves_without_sending(): void
+    {
+        [$event, $lease] = $this->claimedEvent();
+        $this->draftSend($event, $lease, ['decision' => 'handover', 'draft' => '', 'confidence' => 0.8, 'intent' => 'unknown'])
+            ->assertOk()->assertJsonPath('sent', false)->assertJsonPath('status', 'handover');
+        $this->assertSame('handover', $event->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_send_with_empty_draft_is_blocked_to_handover_not_error(): void
+    {
+        [$event, $lease] = $this->claimedEvent();
+        $this->draftSend($event, $lease, ['draft' => ''])
+            ->assertOk()->assertJsonPath('sent', false)->assertJsonPath('status', 'handover');
+        Http::assertNothingSent();
+    }
+
     public function test_human_correction_is_recorded_for_learning(): void
     {
         Http::fake(['graph.facebook.com/*' => Http::response(['message_id' => 'mid-out'])]);

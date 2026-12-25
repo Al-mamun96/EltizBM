@@ -8,6 +8,8 @@ assert.strictEqual(route('price koto').action, 'screenshot_ask');
 assert.strictEqual(route('dam koto vai').action, 'screenshot_ask');
 assert.strictEqual(route('দাম কত').action, 'screenshot_ask');
 assert.ok(!/\d/.test(route('price koto').reply));
+assert.strictEqual(route('dam kto?').action, 'screenshot_ask');
+assert.strictEqual(route('kto').action, 'screenshot_ask');
 
 // Misspelled product name -> direct with clear match.
 const lux = route('al arob luks er dam koto');
