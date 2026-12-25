@@ -85,6 +85,13 @@ if [[ ${#pending_migrations[@]} -gt 0 ]]; then
     php artisan migrate --path="$migration" --force
   done <<< "$sorted_migrations"
 fi
+# Import the AI knowledge sheet so direct-reply matching has data after
+# deploy (no server shell access otherwise). Guarded: only when the sheet
+# JSON and import command exist. Versioned import; a new version per
+# deploy is acceptable.
+if [[ -f database/data/ai-reply-sheet.json ]] && php artisan list --raw 2>/dev/null | grep -q '^ai-sheet:import'; then
+  php artisan ai-sheet:import --source=deploy
+fi
 php "$backup_dir/verify-order-stock.php" "$app" after "$backup_dir/order-stock-before.json"
 php artisan view:cache
 php "$backup_dir/verify-payroll.php" "$app"
