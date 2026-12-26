@@ -451,4 +451,35 @@ class BusinessAutomationTest extends TestCase
         ]], $this->headers('stock-batch-ok'))->assertOk()->assertJsonPath('data.0.stock', 3);
         $this->assertSame(3, $own->fresh()->stock);
     }
+
+    public function test_bot_product_delete_is_guarded_and_follows_safe_policy(): void
+    {
+        $this->configure(['catalog:write']);
+        $own = $this->product($this->owner);
+        $other = $this->product($this->otherOwner);
+        $guard = ['expected_name' => $own->name, 'expected_sku' => $own->sku, 'confirmed' => true];
+
+        // Stock on hand blocks deletion; nothing changes.
+        $this->deleteJson("/api/v1/bot/products/{$own->id}", $guard, $this->headers('product-delete-stock'))
+            ->assertUnprocessable()->assertJsonPath('error.code', 'blocked_stock');
+        $this->assertNotNull($own->fresh());
+
+        // Wrong name/SKU guard and foreign product are refused.
+        $own->update(['stock' => 0]);
+        $this->deleteJson("/api/v1/bot/products/{$own->id}",
+            ['expected_name' => 'Wrong', 'expected_sku' => $own->sku, 'confirmed' => true],
+            $this->headers('product-delete-mismatch'))->assertUnprocessable();
+        $this->deleteJson("/api/v1/bot/products/{$other->id}",
+            ['expected_name' => $other->name, 'expected_sku' => $other->sku, 'confirmed' => true],
+            $this->headers('product-delete-foreign'))->assertNotFound();
+        $this->assertNotNull($own->fresh());
+        $this->assertNotNull($other->fresh());
+
+        // No stock, no references: permanent delete; replay is idempotent.
+        $this->deleteJson("/api/v1/bot/products/{$own->id}", $guard, $this->headers('product-delete-ok'))
+            ->assertOk()->assertJsonPath('decision', 'deleted');
+        $this->assertNull(Product::withTrashed()->find($own->id));
+        $this->deleteJson("/api/v1/bot/products/{$own->id}", $guard, $this->headers('product-delete-ok'))
+            ->assertOk()->assertJsonPath('decision', 'deleted');
+    }
 }

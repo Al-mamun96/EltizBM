@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\Transaction;
 use App\Services\StockService;
+use App\Support\ProductDeletion;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -404,6 +405,72 @@ class BotApiController extends Controller
             'total_stock' => collect($result['updated'])->sum('stock'),
             'data' => $result['updated'],
             'parent_stock_updates' => $result['parent_stock_updates'],
+        ]);
+    }
+
+    /**
+     * Delete one product under the same safe policy as the web UI.
+     *
+     * The caller must repeat the exact name/SKU it read first and confirm,
+     * so a stale or mistyped ID can never delete the wrong product. Stock
+     * on hand blocks deletion; historical references archive (soft-delete
+     * + inactive) instead of erasing history; only a product with no
+     * stock and no references is permanently deleted.
+     */
+    public function destroyProduct(Request $request, int $id)
+    {
+        $bizId = $this->bizId($request);
+        $data = $request->validate([
+            'expected_name' => 'required|string|max:255',
+            'expected_sku' => 'required|string|max:100',
+            'confirmed' => 'required|accepted',
+        ]);
+
+        $product = Product::where('business_id', $bizId)->find($id);
+        if (! $product) {
+            return response()->json(['error' => ['code' => 'not_found', 'message' => 'Product not found.']], 404);
+        }
+        if ($product->name !== $data['expected_name'] || (string) $product->sku !== $data['expected_sku']) {
+            return response()->json(['error' => [
+                'code' => 'product_mismatch',
+                'message' => "Name/SKU mismatch for product {$product->id}: found '{$product->name}' ({$product->sku}). Nothing changed.",
+            ]], 422);
+        }
+
+        $assessment = ProductDeletion::assess($product);
+        if ($assessment['decision'] === 'blocked_stock') {
+            return response()->json(['error' => [
+                'code' => 'blocked_stock',
+                'message' => "Cannot delete '{$product->name}': {$assessment['stock_on_hand']} unit(s) still in stock. Adjust stock to zero first. Nothing changed.",
+            ]], 422);
+        }
+
+        $this->logActivity($assessment['decision'] === 'archive' ? 'archived' : 'deleted', $product, [
+            'name' => $product->name,
+            'sku' => $product->sku,
+            'stock' => $product->stock,
+            'references' => $assessment['references'],
+            'via' => 'bot_api',
+        ]);
+
+        if ($assessment['decision'] === 'archive') {
+            $product->update(['is_active' => false]);
+            $product->delete();
+        } else {
+            DB::transaction(function () use ($product) {
+                $product->variants()->delete();
+                $product->forceDelete();
+            });
+        }
+
+        return response()->json([
+            'ok' => true,
+            'product_id' => $id,
+            'name' => $data['expected_name'],
+            'sku' => $data['expected_sku'],
+            'decision' => $assessment['decision'] === 'archive' ? 'archived' : 'deleted',
+            'references' => $assessment['references'],
+            'reasons' => $assessment['reasons'],
         ]);
     }
 
