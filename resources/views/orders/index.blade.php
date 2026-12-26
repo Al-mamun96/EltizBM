@@ -30,6 +30,36 @@
     </div>
 </div>
 
+{{-- Source Tabs: All / POS / Manual-Custom / Web (POS sale alada list) --}}
+@unless($wholesale)
+<div class="flex gap-1.5 mb-2 overflow-x-auto pb-1 scrollbar-hide">
+    @php
+    $sourceTabs = [
+        ['key' => '',       'label' => 'All Orders',    'count' => $sourceCounts['all'] ?? 0],
+        ['key' => 'pos',    'label' => '🛒 POS Sale',   'count' => $sourceCounts['pos'] ?? 0],
+        ['key' => 'manual', 'label' => 'Manual/Custom', 'count' => $sourceCounts['manual'] ?? 0],
+        ['key' => 'web',    'label' => 'Web',           'count' => $sourceCounts['web'] ?? 0],
+    ];
+    $activeSource = $sourceFilter ?? '';
+    @endphp
+    @foreach($sourceTabs as $tab)
+    <a href="{{ route($idxRoute, array_merge(request()->except('source','page'), $tab['key'] ? ['source' => $tab['key']] : [])) }}"
+       class="flex-shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap
+              {{ $activeSource === $tab['key']
+                  ? 'bg-gray-900 dark:bg-white text-white dark:text-gray-900'
+                  : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-700' }}">
+        {{ $tab['label'] }}
+        @if($tab['count'] > 0)
+            <span class="px-1.5 py-0.5 rounded-full text-xs
+                {{ $activeSource === $tab['key'] ? 'bg-white/20 dark:bg-gray-900/10' : 'bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-slate-300' }}">
+                {{ $tab['count'] }}
+            </span>
+        @endif
+    </a>
+    @endforeach
+</div>
+@endunless
+
 {{-- Status Tabs (scrollable on mobile) --}}
 <div class="flex gap-1.5 mb-4 overflow-x-auto pb-1 scrollbar-hide">
     @php
@@ -67,6 +97,9 @@
     <form method="GET" action="{{ route($idxRoute) }}" class="flex flex-col sm:flex-row gap-2">
         @if(request('status'))
             <input type="hidden" name="status" value="{{ request('status') }}">
+        @endif
+        @if(!empty($sourceFilter))
+            <input type="hidden" name="source" value="{{ $sourceFilter }}">
         @endif
 
         <div class="relative flex-1">
