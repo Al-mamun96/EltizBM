@@ -31,8 +31,25 @@ class OrderController extends Controller
         // Wholesale channel reuses this list, filtered to source=wholesale.
         $wholesale = $request->routeIs('wholesale.*');
 
+        // Source filter tabs: All (default) / POS / Manual-Custom / Web.
+        // POS = in-store sale (source pos or POS- number, same rule as Order::isPos()).
+        // Manual = manual entry + messenger/telegram custom orders.
+        // Web = WooCommerce/web orders. Wholesale list ignores this filter.
+        $sourceFilter = $wholesale ? '' : (in_array($request->source, ['pos', 'manual', 'web'], true) ? $request->source : '');
+        $applySource = function ($q) use ($sourceFilter) {
+            match ($sourceFilter) {
+                'pos' => $q->where(fn ($w) => $w->where('source', 'pos')->orWhere('order_number', 'like', 'POS-%')),
+                'manual' => $q->whereIn('source', ['manual', 'messenger', 'telegram'])
+                              ->where('order_number', 'not like', 'POS-%'),
+                'web' => $q->whereIn('source', ['woocommerce', 'web']),
+                default => null,
+            };
+            return $q;
+        };
+
         $query = Order::where('business_id', $bizId)
             ->when($wholesale, fn ($q) => $q->where('source', 'wholesale'))
+            ->tap($applySource)
             ->with(['shipments' => fn ($q) => $q->where('courier_name', 'Steadfast')])
             ->orderByDesc('created_at');
 
@@ -61,11 +78,25 @@ class OrderController extends Controller
         $orders = $query->paginate(20);
 
         // Status counts for tabs — one grouped query instead of seven COUNTs.
+        // Scoped to the active source tab so counts match the visible list.
         $counts = Order::where('business_id', $bizId)
             ->when($wholesale, fn ($q) => $q->where('source', 'wholesale'))
+            ->tap($applySource)
             ->selectRaw('status, COUNT(*) as c')
             ->groupBy('status')
             ->pluck('c', 'status');
+
+        // Source tab counts (whole business, independent of status/search).
+        $sourceCounts = ['all' => 0, 'pos' => 0, 'manual' => 0, 'web' => 0];
+        if (! $wholesale) {
+            $base = fn () => Order::where('business_id', $bizId);
+            $sourceCounts = [
+                'all'    => $base()->count(),
+                'pos'    => $base()->where(fn ($w) => $w->where('source', 'pos')->orWhere('order_number', 'like', 'POS-%'))->count(),
+                'manual' => $base()->whereIn('source', ['manual', 'messenger', 'telegram'])->where('order_number', 'not like', 'POS-%')->count(),
+                'web'    => $base()->whereIn('source', ['woocommerce', 'web'])->count(),
+            ];
+        }
 
         $statusCounts = [
             'all'        => (int) $counts->sum(),
@@ -82,7 +113,7 @@ class OrderController extends Controller
             ->where('provider', 'steadfast')->where('is_active', true)
             ->whereNotNull('api_key')->whereNotNull('api_secret')->exists();
 
-        return view('orders.index', compact('orders', 'statusCounts', 'wholesale', 'isConnected'));
+        return view('orders.index', compact('orders', 'statusCounts', 'sourceCounts', 'sourceFilter', 'wholesale', 'isConnected'));
     }
 
     // =============================================
@@ -612,6 +643,13 @@ class OrderController extends Controller
 
         $query = Order::where('business_id', $bizId)->orderByDesc('created_at');
         if ($status = $request->status) $query->where('status', $status);
+        // Keep CSV export scoped to the active source tab (pos/manual/web).
+        match ($request->source) {
+            'pos' => $query->where(fn ($w) => $w->where('source', 'pos')->orWhere('order_number', 'like', 'POS-%')),
+            'manual' => $query->whereIn('source', ['manual', 'messenger', 'telegram'])->where('order_number', 'not like', 'POS-%'),
+            'web' => $query->whereIn('source', ['woocommerce', 'web']),
+            default => null,
+        };
         if ($from = $request->date_from) $query->whereDate('created_at', '>=', $from);
         if ($to   = $request->date_to)   $query->whereDate('created_at', '<=', $to);
 
